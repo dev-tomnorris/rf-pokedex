@@ -11,7 +11,12 @@ let container: HTMLDivElement;
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class MockChannel<T> {
+    onmessage?: (message: T) => void;
+  },
+}));
 
 const invokeMock = vi.mocked(invoke);
 
@@ -179,13 +184,50 @@ describe("receiver scan panel", () => {
     const appRoot = createRoot(container);
     root = appRoot;
     act(() => appRoot.render(<App />));
-    expect(container.textContent).toContain(
-      "Read-only receiver discovery is available",
-    );
-    expect(container.textContent).toContain("Active reception");
-    expect(container.textContent).toContain(
-      "future live decoding remains planned",
-    );
+    expect(container.textContent).toContain("Live listening is bounded");
+    expect(container.textContent).toContain("Live RTL-433 expedition");
+    expect(container.textContent).toContain("Select a receiver first");
     expect(container.textContent).toContain("No active reception");
+  });
+
+  it("accepts lifecycle events delivered before start resolves and reaches terminal state", async () => {
+    invokeMock.mockImplementation((command, args) => {
+      if (command === "list_rtl_sdr_receivers") {
+        return Promise.resolve({
+          receivers: [{
+            index: 0,
+            name: "Fake receiver",
+            usb: { manufacturer: "Test", product: "Fake", serial: "TEST-1", read_error: null },
+            identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "TEST-1", warning: null },
+          }],
+        });
+      }
+      if (command === "start_live_expedition") {
+        const channel = (args as { channel?: { onmessage?: (event: unknown) => void } }).channel;
+        channel?.onmessage?.({ event: "started", data: { runId: "run-test", decoderVersion: "fake", receiver: { index: 0, name: "Fake receiver", usb: { manufacturer: "Test", product: "Fake", serial: "TEST-1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "TEST-1", warning: null } }, configuredFrequencyHz: 433920000, maxDurationSeconds: 60 } });
+        channel?.onmessage?.({ event: "ended", data: { runId: "run-test", outcome: "ended", exitCode: 0, observationCount: 0, diagnosticTail: [] } });
+        return Promise.resolve("run-test");
+      }
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const scanButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => {
+      scanButton?.click();
+      await Promise.resolve();
+    });
+    const selectButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => selectButton?.click());
+    const startButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start listening"));
+    await act(async () => {
+      startButton?.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("completed");
+    expect(container.textContent).toContain("Expedition ended with zero decoded observations");
   });
 });

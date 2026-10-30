@@ -1,4 +1,4 @@
-export type SourceKind = "synthetic_fixture";
+export type SourceKind = "synthetic_fixture" | "rtl_433_live";
 
 export interface NormalizedObservation {
   source_kind: SourceKind;

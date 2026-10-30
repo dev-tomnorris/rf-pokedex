@@ -1,5 +1,5 @@
 use libloading::{Library, Symbol};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, c_char, c_int};
 use std::fmt::{Display, Formatter};
 
@@ -23,7 +23,7 @@ pub trait RtlSdrEnumerator {
     fn enumerate_raw(&self) -> Result<Vec<RawReceiver>, ReceiverDiscoveryError>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentityQuality {
     UniqueSerial,
@@ -32,14 +32,14 @@ pub enum IdentityQuality {
     DescriptorUnavailable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SelectionField {
     UsbSerial,
     EnumerationIndex,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiverIdentity {
     pub quality: IdentityQuality,
     pub selection_field: SelectionField,
@@ -47,7 +47,7 @@ pub struct ReceiverIdentity {
     pub warning: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsbDescriptor {
     pub manufacturer: Option<String>,
     pub product: Option<String>,
@@ -55,7 +55,7 @@ pub struct UsbDescriptor {
     pub read_error: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiverDescriptor {
     pub index: u32,
     pub name: Option<String>,
@@ -63,7 +63,7 @@ pub struct ReceiverDescriptor {
     pub identity: ReceiverIdentity,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiverScan {
     pub receivers: Vec<ReceiverDescriptor>,
 }

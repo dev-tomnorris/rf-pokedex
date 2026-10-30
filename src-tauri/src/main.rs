@@ -2,5 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-  app_lib::run();
+    if std::env::args().nth(1).as_deref() == Some("--rf-pokedex-preflight") {
+        std::process::exit(app_lib::run_preflight_helper());
+    }
+    app_lib::run();
 }

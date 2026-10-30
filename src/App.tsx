@@ -11,10 +11,26 @@ import {
   type ReceiverDescriptor,
   type ReceiverScan,
 } from "./receiverDiscovery";
+import {
+  startLiveExpedition,
+  stopLiveExpedition,
+  isCurrentLiveEvent,
+  type LiveEvent,
+  type LiveObservation,
+  type LiveState,
+} from "./liveExpedition";
 import type { NormalizedObservation, ParseResult } from "./types";
 
 type View = "explore" | "collection" | "journal";
 type ReceiverStatus = "idle" | "loading" | "ready" | "error";
+
+function liveErrorMessage(error: unknown): string {
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const message = (error as { message?: string }).message;
+    if (message) return message;
+  }
+  return "The live expedition could not start. Rescan the receiver and try again.";
+}
 
 function SourceBadge() {
   return (
@@ -33,9 +49,25 @@ function App() {
   const [receiverStatus, setReceiverStatus] = useState<ReceiverStatus>("idle");
   const [receiverScan, setReceiverScan] = useState<ReceiverScan | null>(null);
   const [receiverError, setReceiverError] = useState<string | null>(null);
-  const [selectedReceiverKey, setSelectedReceiverKey] = useState<string | null>(
-    null,
-  );
+  const [selectedReceiverKey, setSelectedReceiverKey] = useState<string | null>(null);
+  const [liveState, setLiveState] = useState<LiveState>("idle");
+  const [liveRunId, setLiveRunId] = useState<string | null>(null);
+  const [liveObservations, setLiveObservations] = useState<LiveObservation[]>([]);
+  const [liveIssues, setLiveIssues] = useState<string[]>([]);
+  const [liveDiagnostics, setLiveDiagnostics] = useState<string[]>([]);
+  const [liveStartedAt, setLiveStartedAt] = useState<number | null>(null);
+  const [liveStartupStartedAt, setLiveStartupStartedAt] = useState<number | null>(null);
+  const [liveEndedAt, setLiveEndedAt] = useState<number | null>(null);
+  const [liveDecoderVersion, setLiveDecoderVersion] = useState<string | null>(null);
+  const [liveReceiverSnapshot, setLiveReceiverSnapshot] = useState<ReceiverDescriptor | null>(null);
+  const liveRunRef = useRef<string | null>(null);
+  const [, refreshElapsed] = useState(0);
+
+  useEffect(() => {
+    if (!liveStartupStartedAt || liveState === "completed" || liveState === "failed" || liveState === "cleanup_uncertain" || liveState === "idle") return;
+    const timer = window.setInterval(() => refreshElapsed((value) => value + 1), 250);
+    return () => window.clearInterval(timer);
+  }, [liveStartupStartedAt]);
 
   const loadFixture = (fixture: string = sampleJsonl) => {
     setLoading(true);
@@ -65,6 +97,73 @@ function App() {
       setReceiverStatus("error");
       setReceiverError(receiverErrorMessage(error));
     }
+  };
+
+  const selectedReceiver = receiverScan?.receivers.find(
+    (receiver) => receiverSelectionKey(receiver) === selectedReceiverKey,
+  ) ?? null;
+
+  const startLive = async () => {
+    if (!selectedReceiver || liveState === "preparing" || liveState === "starting_decoder" || liveState === "process_running" || liveState === "stopping") return;
+    setLiveState("preparing");
+    setLiveObservations([]);
+    setLiveIssues([]);
+    setLiveDiagnostics([]);
+    setLiveRunId(null);
+    liveRunRef.current = null;
+    setLiveStartedAt(null);
+    setLiveStartupStartedAt(Date.now());
+    setLiveEndedAt(null);
+    setLiveDecoderVersion(null);
+    setLiveReceiverSnapshot(null);
+    try {
+      const runId = await startLiveExpedition(selectedReceiver, (event: LiveEvent) => {
+        if (!isCurrentLiveEvent(event, liveRunRef.current)) return;
+        if (event.event === "stage") {
+          liveRunRef.current = liveRunRef.current ?? event.data.runId;
+          if (event.data.stage === "preparing" || event.data.stage === "preflight" || event.data.stage === "receiver_revalidated" || event.data.stage === "decoder_version" || event.data.stage === "decoder_ready") setLiveState(event.data.stage === "decoder_ready" ? "starting_decoder" : "preparing");
+          if (event.data.stage === "starting_decoder") setLiveState("starting_decoder");
+          if (event.data.stage === "stopping") setLiveState("stopping");
+          setLiveDiagnostics((current) => [...current, `[${event.data.stage}] ${event.data.message} (${event.data.elapsedMs} ms)`].slice(-16));
+        } else if (event.event === "started") {
+          if (liveRunRef.current && liveRunRef.current !== event.data.runId) return;
+          liveRunRef.current = event.data.runId;
+          setLiveRunId(event.data.runId);
+          setLiveDecoderVersion(event.data.decoderVersion);
+          setLiveReceiverSnapshot(event.data.receiver);
+          setLiveStartedAt(Date.now());
+          setLiveState("process_running");
+        } else if (event.event === "observation") {
+          if (liveRunRef.current && liveRunRef.current !== event.data.runId) return;
+          liveRunRef.current = event.data.runId;
+          setLiveRunId((current) => current ?? event.data.runId);
+          setLiveObservations((current) => current.length < 512 ? [...current, event.data] : current);
+        } else if (event.event === "issue") {
+          if (liveRunRef.current && liveRunRef.current !== event.data.runId) return;
+          setLiveIssues((current) => current.length < 128 ? [...current, `Line ${event.data.lineNumber}: ${event.data.message}`] : current);
+        } else if (event.event === "diagnostic") {
+          if (liveRunRef.current && liveRunRef.current !== event.data.runId) return;
+          setLiveDiagnostics((current) => [...current, `${event.data.stream}: ${event.data.message}`].slice(-12));
+        } else {
+          if (liveRunRef.current && liveRunRef.current !== event.data.runId) return;
+          setLiveRunId(event.data.runId);
+          setLiveEndedAt(Date.now());
+          setLiveState(event.data.outcome === "failed" ? "failed" : event.data.outcome === "cleanup_uncertain" ? "cleanup_uncertain" : "completed");
+          setLiveDiagnostics((current) => [...current, ...event.data.diagnosticTail].slice(-12));
+        }
+      });
+      liveRunRef.current = liveRunRef.current ?? runId;
+      setLiveRunId((current) => current ?? runId);
+    } catch (error) {
+      setLiveState("failed");
+      setLiveDiagnostics([liveErrorMessage(error)]);
+    }
+  };
+
+  const stopLive = async () => {
+    if (liveState !== "preparing" && liveState !== "starting_decoder" && liveState !== "process_running") return;
+    setLiveState("stopping");
+    try { await stopLiveExpedition(); } catch (error) { setLiveState("failed"); setLiveDiagnostics([liveErrorMessage(error)]); }
   };
 
   return (
@@ -122,7 +221,14 @@ function App() {
           </div>
           <div className="topbar-right">
             <span className="no-hardware">
-              <span className="status-ring" /> No active reception
+              <span className="status-ring" />
+              {liveState === "process_running"
+                ? "Decoder process running · reception unestablished"
+                : liveState === "preparing"
+                  ? "Preparing receiver"
+                  : liveState === "starting_decoder"
+                    ? "Starting decoder"
+                  : "No active reception"}
             </span>
           </div>
         </header>
@@ -140,7 +246,20 @@ function App() {
             receiverError={receiverError}
             selectedReceiverKey={selectedReceiverKey}
             onRefreshReceivers={refreshReceivers}
-            onSelectReceiver={setSelectedReceiverKey}
+            onSelectReceiver={(receiver) => setSelectedReceiverKey(receiverSelectionKey(receiver))}
+            selectedReceiver={selectedReceiver}
+            liveState={liveState}
+            liveRunId={liveRunId}
+            liveObservations={liveObservations}
+            liveIssues={liveIssues}
+            liveDiagnostics={liveDiagnostics}
+            liveStartupStartedAt={liveStartupStartedAt}
+            liveStartedAt={liveStartedAt}
+            liveEndedAt={liveEndedAt}
+            liveDecoderVersion={liveDecoderVersion}
+            liveReceiverSnapshot={liveReceiverSnapshot}
+            onStartLive={startLive}
+            onStopLive={stopLive}
           />
         )}
         {view === "collection" && (
@@ -208,6 +327,19 @@ function Explore({
   selectedReceiverKey,
   onRefreshReceivers,
   onSelectReceiver,
+  selectedReceiver,
+  liveState,
+  liveRunId,
+  liveObservations,
+  liveIssues,
+  liveDiagnostics,
+  liveStartedAt,
+  liveEndedAt,
+  liveStartupStartedAt,
+  liveDecoderVersion,
+  liveReceiverSnapshot,
+  onStartLive,
+  onStopLive,
 }: {
   result: ParseResult | null;
   observations: NormalizedObservation[];
@@ -220,7 +352,20 @@ function Explore({
   receiverError: string | null;
   selectedReceiverKey: string | null;
   onRefreshReceivers: () => void;
-  onSelectReceiver: (key: string) => void;
+  onSelectReceiver: (receiver: ReceiverDescriptor) => void;
+  selectedReceiver: ReceiverDescriptor | null;
+  liveState: LiveState;
+  liveRunId: string | null;
+  liveObservations: LiveObservation[];
+  liveIssues: string[];
+  liveDiagnostics: string[];
+  liveStartedAt: number | null;
+  liveEndedAt: number | null;
+  liveStartupStartedAt: number | null;
+  liveDecoderVersion: string | null;
+  liveReceiverSnapshot: ReceiverDescriptor | null;
+  onStartLive: () => void;
+  onStopLive: () => void;
 }) {
   return (
     <div className="page">
@@ -242,11 +387,11 @@ function Explore({
       <div className="notice">
         <div className="notice-icon">i</div>
         <div>
-          <strong>Read-only receiver discovery is available.</strong>
+          <strong>Live listening is bounded and evidence-first.</strong>
           <p>
-            Scan local RTL-SDR descriptors without opening a device. Active
-            reception and acquisition are not implemented; future live decoding
-            remains planned.
+            Scan local RTL-SDR descriptors without opening a device. Then
+            Select a freshly observed receiver to run the supervised 60-second
+            decoder experiment. Synthetic replay remains separate.
           </p>
         </div>
       </div>
@@ -258,6 +403,22 @@ function Explore({
         selectedKey={selectedReceiverKey}
         onRefresh={onRefreshReceivers}
         onSelect={onSelectReceiver}
+      />
+
+      <LivePanel
+        receiver={selectedReceiver}
+        state={liveState}
+        runId={liveRunId}
+        observations={liveObservations}
+        issues={liveIssues}
+        diagnostics={liveDiagnostics}
+        startedAt={liveStartedAt}
+        endedAt={liveEndedAt}
+        startupStartedAt={liveStartupStartedAt}
+        decoderVersion={liveDecoderVersion}
+        receiverSnapshot={liveReceiverSnapshot}
+        onStart={onStartLive}
+        onStop={onStopLive}
       />
 
       <section className="source-grid" aria-label="Expedition sources">
@@ -292,18 +453,18 @@ function Explore({
         <article className="source-card disabled-card">
           <div className="card-top">
             <span className="source-symbol muted">⌁</span>
-            <span className="planned">NOT IMPLEMENTED</span>
+            <span className="available">LIVE EXPERIMENT</span>
           </div>
-          <h2>Active reception</h2>
+          <h2>Live decoder evidence</h2>
           <p>
-            Receiver opening, tuning, acquisition, and live decoding remain
-            future work beyond this discovery milestone.
+            Actual decoder observations appear above only while a supervised
+            rtl_433 process is running. No spectrum or signal animation is shown.
           </p>
           <button className="secondary-button" disabled>
-            Not available yet <span>↗</span>
+            See the live expedition panel above <span>↗</span>
           </button>
           <div className="card-foot">
-            <span className="muted-text">No device detection in P0</span>
+            <span className="muted-text">temporary in-memory observations</span>
           </div>
         </article>
       </section>
@@ -351,6 +512,81 @@ function Explore({
   );
 }
 
+function LivePanel({
+  receiver,
+  state,
+  runId,
+  observations,
+  issues,
+  diagnostics,
+  startedAt,
+  endedAt,
+  startupStartedAt,
+  decoderVersion,
+  receiverSnapshot,
+  onStart,
+  onStop,
+}: {
+  receiver: ReceiverDescriptor | null;
+  state: LiveState;
+  runId: string | null;
+  observations: LiveObservation[];
+  issues: string[];
+  diagnostics: string[];
+  startedAt: number | null;
+  endedAt: number | null;
+  startupStartedAt: number | null;
+  decoderVersion: string | null;
+  receiverSnapshot: ReceiverDescriptor | null;
+  onStart: () => void;
+  onStop: () => void;
+}) {
+  const active = state === "preparing" || state === "starting_decoder" || state === "process_running" || state === "stopping";
+  const now = Date.now();
+  const startupDuration = startupStartedAt ? Math.max(0, ((endedAt ?? now) - startupStartedAt) / 1000) : 0;
+  const duration = startedAt ? Math.max(0, ((endedAt ?? now) - startedAt) / 1000) : 0;
+  return (
+    <section className="live-panel" aria-labelledby="live-panel-title">
+      <div className="live-heading">
+        <div>
+          <p className="eyebrow">P1B / DECODER-BACKED EXPERIMENT</p>
+          <h2 id="live-panel-title">Live RTL-433 expedition</h2>
+          <p>Temporary, real decoder output only. A quiet run is a valid result, not a failed decode.</p>
+        </div>
+        <span className={`live-state live-state-${state}`}>{state.replaceAll("_", " ")}</span>
+      </div>
+      <div className="live-controls">
+        <div className="live-fact"><span>Configured center</span><strong>433.92 MHz</strong></div>
+        <div className="live-fact"><span>Maximum duration</span><strong>60 seconds</strong></div>
+        <div className="live-fact"><span>Decoded observations</span><strong>{observations.length}</strong></div>
+        <div className="live-fact"><span>Startup elapsed</span><strong>{startupDuration.toFixed(1)} s</strong></div>
+        <div className="live-fact"><span>Listening elapsed</span><strong>{duration.toFixed(1)} s</strong></div>
+        {active ? <button className="stop-button" onClick={onStop}>Stop listening</button> : <button className="primary-button" onClick={onStart} disabled={!receiver}>{receiver ? "Start listening" : "Select a receiver first"}<span>→</span></button>}
+      </div>
+      {!receiver && <p className="live-guidance">Choose an observed receiver above. Start is blocked until a current scan selection exists.</p>}
+      {receiver && <p className="live-guidance">Selected: {receiver.usb.serial} · {receiver.usb.product ?? receiver.name ?? "descriptor not reported"}. Revalidation happens immediately before each start.</p>}
+      {runId && <div className="live-provenance">
+        <p className="live-run">Run {runId} · source_kind <code>rtl_433_live</code> · not persisted</p>
+        <div><span>Decoder</span><strong>{decoderVersion ?? "Not reported"}</strong></div>
+        <div><span>Receiver snapshot</span><strong>{receiverSnapshot ? `${receiverSnapshot.usb.product ?? receiverSnapshot.name ?? "Descriptor not reported"} · serial ${receiverSnapshot.usb.serial ?? "not reported"}` : "Not available"}</strong></div>
+        <div><span>Process state</span><strong>Alive does not establish tuner reception</strong></div>
+      </div>}
+      {state === "completed" && observations.length === 0 && <div className="live-empty"><strong>Expedition ended with zero decoded observations.</strong><span>No decoder JSON objects were received during this bounded run. Review diagnostics below without inferring that a signal was present or absent.</span></div>}
+      {state === "failed" && <div className="live-error" role="alert"><strong>Live expedition failed.</strong><span>Review the decoder diagnostics and receiver ownership state, then rescan before retrying.</span></div>}
+      {state === "cleanup_uncertain" && <div className="live-error" role="alert"><strong>Cleanup is uncertain; this receiver remains reserved.</strong><span>No new expedition can start in this app instance until the managed worker confirms cleanup. Do not assume the receiver is free.</span></div>}
+      {(observations.length > 0 || issues.length > 0) && <div className="live-observation-list">
+        {observations.map((observation) => <details className="live-observation" key={`${observation.runId}-${observation.lineNumber}`}>
+          <summary><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>line {observation.lineNumber} · live RTL-433</span></summary>
+          <div className="live-observation-meta">Receipt {new Date(Number(observation.receiptTimestampMs)).toLocaleTimeString()} · configured 433.92 MHz{observation.reportedFrequency !== undefined && ` · reported frequency ${String(observation.reportedFrequency)}`}</div>
+          <pre>{observation.rawJson}</pre>
+        </details>)}
+        {issues.map((issue) => <div className="live-issue" key={issue}>{issue}</div>)}
+      </div>}
+      {(diagnostics.length > 0 || state === "completed" || state === "failed" || state === "cleanup_uncertain") && <details className="live-diagnostics"><summary>Decoder diagnostics and lifecycle evidence</summary>{diagnostics.length ? diagnostics.map((item, index) => <code key={`${item}-${index}`}>{item}</code>) : <span>No stderr diagnostics were retained.</span>}</details>}
+    </section>
+  );
+}
+
 export function ReceiversPanel({
   status,
   scan,
@@ -364,7 +600,7 @@ export function ReceiversPanel({
   error: string | null;
   selectedKey: string | null;
   onRefresh: () => void;
-  onSelect: (key: string) => void;
+  onSelect: (receiver: ReceiverDescriptor) => void;
 }) {
   const count = scan?.receivers.length ?? 0;
 
@@ -447,8 +683,8 @@ export function ReceiversPanel({
             <ReceiverCard
               key={`${receiver.index}-${receiver.usb.serial ?? "no-serial"}`}
               receiver={receiver}
-              selected={selectedKey === receiverSelectionKey(receiver)}
-              onSelect={() => onSelect(receiverSelectionKey(receiver))}
+        selected={selectedKey === receiverSelectionKey(receiver)}
+        onSelect={() => onSelect(receiver)}
             />
           ))}
         </div>

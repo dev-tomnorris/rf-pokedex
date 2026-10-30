@@ -1,0 +1,56 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { ReceiverDescriptor } from "./receiverDiscovery";
+
+export interface LiveObservation {
+  runId: string;
+  sourceKind: "rtl_433_live";
+  lineNumber: number;
+  rawJson: string;
+  fields: Record<string, unknown>;
+  receiptTimestampMs: number;
+  decoderTimestamp: unknown;
+  model: string | null;
+  protocol: unknown;
+  configuredFrequencyHz: number;
+  reportedFrequency: unknown;
+  reportedRssi: unknown;
+  reportedSnr: unknown;
+}
+
+export type LiveEvent =
+  | { event: "stage"; data: { runId: string; stage: string; elapsedMs: number; message: string } }
+  | { event: "started"; data: { runId: string; decoderVersion: string; receiver: ReceiverDescriptor; configuredFrequencyHz: number; maxDurationSeconds: number } }
+  | { event: "observation"; data: LiveObservation }
+  | { event: "diagnostic"; data: { runId: string; stream: string; message: string } }
+  | { event: "issue"; data: { runId: string; lineNumber: number; message: string; rawLine: string } }
+  | { event: "ended"; data: { runId: string; outcome: string; exitCode: number | null; observationCount: number; diagnosticTail: string[] } };
+
+export type LiveState = "idle" | "preparing" | "starting_decoder" | "process_running" | "stopping" | "completed" | "failed" | "cleanup_uncertain";
+
+export function parseLiveEvent(value: unknown): LiveEvent | null {
+  if (typeof value !== "object" || value === null) return null;
+  const event = value as { event?: unknown; data?: unknown };
+  if (typeof event.event !== "string" || typeof event.data !== "object" || event.data === null) return null;
+  const data = event.data as { runId?: unknown };
+  if (typeof data.runId !== "string" || data.runId.length === 0) return null;
+  if (!["stage", "started", "observation", "diagnostic", "issue", "ended"].includes(event.event)) return null;
+  return value as LiveEvent;
+}
+
+export function isCurrentLiveEvent(event: LiveEvent, activeRunId: string | null): boolean {
+  return activeRunId === null || event.data.runId === activeRunId;
+}
+
+export async function startLiveExpedition(receiver: ReceiverDescriptor, onEvent: (event: LiveEvent) => void) {
+  const channel = new Channel<LiveEvent>();
+  channel.onmessage = (message) => {
+    const event = parseLiveEvent(message);
+    if (event) onEvent(event);
+    else console.error("Rejected malformed rtl_433 lifecycle event", message);
+  };
+  return invoke<string>("start_live_expedition", { request: { receiver }, channel });
+}
+
+export function stopLiveExpedition(): Promise<void> {
+  return invoke("stop_live_expedition");
+}
