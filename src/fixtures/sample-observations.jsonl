@@ -1,0 +1,4 @@
+{"observed_at":"2026-10-29T18:42:00Z","model":"SYNTHETIC_TEST_SENSOR","channel":7,"temperature_c":21.4,"battery_ok":true,"signal_note":"fixture-only pulse pattern","fixture_tag":"north-window"}
+{"observed_at":"2026-10-29T18:43:12Z","model":"SYNTHETIC_TEST_SENSOR","temperature_c":21.6,"battery_ok":true,"sequence":2,"fixture_tag":"north-window"}
+not-json-on-purpose
+{"observed_at":"2026-10-29T18:44:31Z","model":"SYNTHETIC_TEST_BEACON","battery_ok":false,"sequence":3,"unmodeled_field":{"kind":"fixture-metadata","value":42}}
