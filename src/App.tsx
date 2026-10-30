@@ -3,9 +3,18 @@ import sampleJsonl from "./fixtures/sample-observations.jsonl?raw";
 import emptyJsonl from "./fixtures/empty.jsonl?raw";
 import { parseSyntheticJsonl } from "./fixtureParser";
 import { formatObservationDate } from "./formatDate";
+import {
+  identityLabel,
+  receiverErrorMessage,
+  receiverSelectionKey,
+  scanReceivers,
+  type ReceiverDescriptor,
+  type ReceiverScan,
+} from "./receiverDiscovery";
 import type { NormalizedObservation, ParseResult } from "./types";
 
 type View = "explore" | "collection" | "journal";
+type ReceiverStatus = "idle" | "loading" | "ready" | "error";
 
 function SourceBadge() {
   return (
@@ -21,6 +30,12 @@ function App() {
   const [result, setResult] = useState<ParseResult | null>(null);
   const [selected, setSelected] = useState<NormalizedObservation | null>(null);
   const [loading, setLoading] = useState(false);
+  const [receiverStatus, setReceiverStatus] = useState<ReceiverStatus>("idle");
+  const [receiverScan, setReceiverScan] = useState<ReceiverScan | null>(null);
+  const [receiverError, setReceiverError] = useState<string | null>(null);
+  const [selectedReceiverKey, setSelectedReceiverKey] = useState<string | null>(
+    null,
+  );
 
   const loadFixture = (fixture: string = sampleJsonl) => {
     setLoading(true);
@@ -37,6 +52,20 @@ function App() {
     () => [...new Set(observations.map((item) => item.model).filter(Boolean))],
     [observations],
   );
+
+  const refreshReceivers = async () => {
+    setReceiverStatus("loading");
+    setReceiverError(null);
+    setSelectedReceiverKey(null);
+    try {
+      setReceiverScan(await scanReceivers());
+      setReceiverStatus("ready");
+    } catch (error) {
+      setReceiverScan(null);
+      setReceiverStatus("error");
+      setReceiverError(receiverErrorMessage(error));
+    }
+  };
 
   return (
     <div className="app-shell">
@@ -93,7 +122,7 @@ function App() {
           </div>
           <div className="topbar-right">
             <span className="no-hardware">
-              <span className="status-ring" /> No receiver connected
+              <span className="status-ring" /> No active reception
             </span>
           </div>
         </header>
@@ -106,6 +135,12 @@ function App() {
             loading={loading}
             onLoad={() => loadFixture()}
             onSelect={setSelected}
+            receiverStatus={receiverStatus}
+            receiverScan={receiverScan}
+            receiverError={receiverError}
+            selectedReceiverKey={selectedReceiverKey}
+            onRefreshReceivers={refreshReceivers}
+            onSelectReceiver={setSelectedReceiverKey}
           />
         )}
         {view === "collection" && (
@@ -167,6 +202,12 @@ function Explore({
   loading,
   onLoad,
   onSelect,
+  receiverStatus,
+  receiverScan,
+  receiverError,
+  selectedReceiverKey,
+  onRefreshReceivers,
+  onSelectReceiver,
 }: {
   result: ParseResult | null;
   observations: NormalizedObservation[];
@@ -174,6 +215,12 @@ function Explore({
   loading: boolean;
   onLoad: () => void;
   onSelect: (item: NormalizedObservation) => void;
+  receiverStatus: ReceiverStatus;
+  receiverScan: ReceiverScan | null;
+  receiverError: string | null;
+  selectedReceiverKey: string | null;
+  onRefreshReceivers: () => void;
+  onSelectReceiver: (key: string) => void;
 }) {
   return (
     <div className="page">
@@ -195,15 +242,23 @@ function Explore({
       <div className="notice">
         <div className="notice-icon">i</div>
         <div>
-          <strong>
-            Live SDR integration is planned for the next milestone.
-          </strong>
+          <strong>Read-only receiver discovery is available.</strong>
           <p>
-            This workspace has no receiver access. The sample below is synthetic
-            fixture data, not a radio reception.
+            Scan local RTL-SDR descriptors without opening a device. Active
+            reception and acquisition are not implemented; future live decoding
+            remains planned.
           </p>
         </div>
       </div>
+
+      <ReceiversPanel
+        status={receiverStatus}
+        scan={receiverScan}
+        error={receiverError}
+        selectedKey={selectedReceiverKey}
+        onRefresh={onRefreshReceivers}
+        onSelect={onSelectReceiver}
+      />
 
       <section className="source-grid" aria-label="Expedition sources">
         <article className="source-card sample-card">
@@ -237,12 +292,12 @@ function Explore({
         <article className="source-card disabled-card">
           <div className="card-top">
             <span className="source-symbol muted">⌁</span>
-            <span className="planned">COMING IN P1</span>
+            <span className="planned">NOT IMPLEMENTED</span>
           </div>
-          <h2>Live SDR</h2>
+          <h2>Active reception</h2>
           <p>
-            Receiver selection, supervised decoding, and measured observations
-            will arrive in a later milestone.
+            Receiver opening, tuning, acquisition, and live decoding remain
+            future work beyond this discovery milestone.
           </p>
           <button className="secondary-button" disabled>
             Not available yet <span>↗</span>
@@ -292,6 +347,173 @@ function Explore({
           compact
         />
       )}
+    </div>
+  );
+}
+
+export function ReceiversPanel({
+  status,
+  scan,
+  error,
+  selectedKey,
+  onRefresh,
+  onSelect,
+}: {
+  status: ReceiverStatus;
+  scan: ReceiverScan | null;
+  error: string | null;
+  selectedKey: string | null;
+  onRefresh: () => void;
+  onSelect: (key: string) => void;
+}) {
+  const count = scan?.receivers.length ?? 0;
+
+  return (
+    <section className="receiver-panel" aria-labelledby="receiver-panel-title">
+      <div className="receiver-panel-heading">
+        <div>
+          <p className="eyebrow">OBSERVED HARDWARE / READ-ONLY</p>
+          <h2 id="receiver-panel-title">
+            Receivers <span>{status === "ready" ? count : "—"}</span>
+          </h2>
+          <p>
+            Discover locally reported RTL-SDR descriptors without opening or
+            tuning a device.
+          </p>
+        </div>
+        <button
+          className="scan-button"
+          onClick={onRefresh}
+          disabled={status === "loading"}
+        >
+          <span className="scan-glyph">⌁</span>
+          {status === "loading"
+            ? "Scanning…"
+            : status === "idle"
+              ? "Scan receivers"
+              : "Refresh scan"}
+        </button>
+      </div>
+
+      {status === "idle" && (
+        <div className="receiver-empty receiver-idle">
+          <span className="receiver-empty-mark">⌁</span>
+          <div>
+            <strong>No scan performed</strong>
+            <p>
+              Run a read-only scan to see what the installed RTL-SDR library
+              reports.
+            </p>
+          </div>
+        </div>
+      )}
+      {status === "loading" && (
+        <div className="receiver-empty receiver-loading" role="status">
+          <span className="scan-pulse">◌</span>
+          <div>
+            <strong>Reading local descriptors…</strong>
+            <p>No receiver is opened, tuned, or claimed by this scan.</p>
+          </div>
+        </div>
+      )}
+      {status === "error" && (
+        <div className="receiver-empty receiver-error" role="alert">
+          <span className="receiver-empty-mark">!</span>
+          <div>
+            <strong>Read-only scan failed</strong>
+            <p>{error}</p>
+            <small>
+              Check that the librtlsdr runtime is installed. This does not
+              indicate a receiver or acquisition state.
+            </small>
+          </div>
+        </div>
+      )}
+      {status === "ready" && count === 0 && (
+        <div className="receiver-empty">
+          <span className="receiver-empty-mark">∅</span>
+          <div>
+            <strong>No RTL-SDR receivers reported</strong>
+            <p>
+              This is an observed zero-device result. It does not claim that
+              other SDR families are absent.
+            </p>
+          </div>
+        </div>
+      )}
+      {status === "ready" && count > 0 && (
+        <div className="receiver-list">
+          {scan?.receivers.map((receiver) => (
+            <ReceiverCard
+              key={`${receiver.index}-${receiver.usb.serial ?? "no-serial"}`}
+              receiver={receiver}
+              selected={selectedKey === receiverSelectionKey(receiver)}
+              onSelect={() => onSelect(receiverSelectionKey(receiver))}
+            />
+          ))}
+        </div>
+      )}
+      {selectedKey && status === "ready" && (
+        <p className="receiver-selection-note">
+          <span>✓</span> Selected for a future expedition. This is session-only
+          UI state, not a connection, lock, or acquisition claim.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function ReceiverCard({
+  receiver,
+  selected,
+  onSelect,
+}: {
+  receiver: ReceiverDescriptor;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const identityWarning = receiver.identity.warning;
+  return (
+    <article className={`receiver-card ${selected ? "selected" : ""}`}>
+      <div className="receiver-card-top">
+        <span className="receiver-index">
+          SCAN INDEX {String(receiver.index).padStart(2, "0")}
+        </span>
+        <span className="observed-tag">OBSERVED</span>
+      </div>
+      <h3>{receiver.name ?? "Library name not reported"}</h3>
+      <div className="receiver-facts">
+        <Fact label="Manufacturer" value={receiver.usb.manufacturer} />
+        <Fact label="Product" value={receiver.usb.product} />
+        <Fact label="USB serial" value={receiver.usb.serial} />
+      </div>
+      <div
+        className={`identity-note ${receiver.identity.quality === "unique_serial" ? "identity-good" : "identity-warning"}`}
+      >
+        <span>◆</span>
+        <div>
+          <strong>{identityLabel(receiver)}</strong>
+          {identityWarning && <p>{identityWarning}</p>}
+        </div>
+      </div>
+      <div className="receiver-card-footer">
+        <span className="not-available">Acquisition state: unknown</span>
+        <button
+          className={selected ? "selected-button" : "select-button"}
+          onClick={onSelect}
+        >
+          {selected ? "Selected" : "Select for expedition"}
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function Fact({ label, value }: { label: string; value: string | null }) {
+  return (
+    <div>
+      <span>{label}</span>
+      <strong>{value ?? "Not reported"}</strong>
     </div>
   );
 }
@@ -485,7 +707,7 @@ function Journal({
           <p>
             {result
               ? "This session did not contact a receiver, execute a decoder, or create a capture. It parsed local JSONL fixture content only."
-              : "No receiver is connected. The sample path is deliberately offline and does not claim radio activity."}
+              : "No active reception is running. The sample path is deliberately offline and does not claim radio activity."}
           </p>
         </div>
       </section>

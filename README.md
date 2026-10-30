@@ -1,6 +1,6 @@
 # RF Pokédex
 
-RF Pokédex is a local-first Tauri 2 desktop workspace for exploring and preserving RF observations. Task 001 is an offline product foundation only: it demonstrates a clearly synthetic sample expedition and does not access a receiver or claim live radio activity.
+RF Pokédex is a local-first Tauri 2 desktop workspace for exploring and preserving RF observations. The current P0/P1A foundation demonstrates a clearly synthetic sample expedition and read-only RTL-SDR receiver discovery; it does not perform active reception or claim live radio activity.
 
 ## Run locally
 
@@ -33,12 +33,21 @@ The frontend uses a small typed JSONL adapter. The checked-in fixture includes v
 
 - Explore, Collection, and Journal are in-memory views; no persistence is claimed.
 - “Synthetic demo” is shown on sample records, collection cards, and the journal summary.
-- The Live SDR source is visibly unavailable and states: “Live SDR integration is planned for the next milestone”.
-- No USB/SDR access, `rtl_433`, SatDump, SDR++, SQLite, FFT, audio, I/Q, Python, ML, LLM, network, telemetry, or account integration is included.
-- The Tauri backend is intentionally minimal and exposes no application commands.
+- Read-only RTL-SDR descriptor discovery is available from Explore; it does not open, tune, stream, reset, or modify a receiver.
+- Active reception/acquisition is not implemented. Future live decoding remains planned.
+- No `rtl_433`, SatDump, SDR++, SQLite, FFT, audio, I/Q, Python, ML, LLM, network, telemetry, or account integration is included.
+- The Tauri backend exposes only the typed read-only receiver discovery command.
 
 ## Prerequisites
 
 Verified for the development environment used for Task 001: Node.js 26.12.1, npm 11.20.0, Rust 1.99.1, Cargo 1.99.1, Tauri CLI 2.12.4, and WebKitGTK 4.1 development files. Linux package requirements follow the official Tauri 2 prerequisites for the distribution. No global package upgrade is required by this project.
 
-Task 002 will decide and verify live decoder/device boundaries independently. This README does not represent P1 as implemented.
+Task 002A receiver discovery is implemented; active decoder/device control remains future work. This README does not represent live decoding or acquisition as implemented.
+
+## Task 002 receiver discovery
+
+The Explore receiver panel performs an explicit, user-triggered read-only scan through the locally installed `librtlsdr` shared library. The Rust adapter dynamically loads `librtlsdr.so.0` (then `librtlsdr.so`) and calls only `rtlsdr_get_device_count`, `rtlsdr_get_device_name`, and `rtlsdr_get_device_usb_strings` from the official header. It never calls `rtlsdr_open`, tuning, streaming, reset, EEPROM, `rtl_test`, or `rtl_eeprom`.
+
+USB serial is treated as a current-scan identity candidate only when non-empty and unique. Duplicate or missing serials fall back to the temporary enumeration index with an explicit warning; indices are never persisted. The panel does not claim that a receiver is free, ready, connected for acquisition, or locked. A later acquisition task must re-enumerate and validate any selection.
+
+The verified local runtime is `librtlsdr 2.0.3`. The dynamic-loading approach keeps a missing shared library as a structured scan error instead of making the application fail at link time. The device descriptor API is intentionally small and does not attempt tuner detection or generalized SDR abstraction.
