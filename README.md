@@ -1,6 +1,6 @@
 # RF Pokédex
 
-RF Pokédex is a local-first Tauri 2 desktop workspace for exploring and preserving RF observations. The current P0/P1A foundation demonstrates a clearly synthetic sample expedition and read-only RTL-SDR receiver discovery; it does not perform active reception or claim live radio activity.
+RF Pokédex is a local-first Tauri 2 desktop workspace for exploring and preserving RF observations. The current P1C implementation provides a clearly synthetic sample expedition, read-only RTL-SDR receiver discovery, supervised live rtl_433 listening, and a durable local SQLite journal.
 
 ## Run locally
 
@@ -29,20 +29,20 @@ source "$HOME/.cargo/env" && npm run tauri build
 
 The frontend uses a small typed JSONL adapter. The checked-in fixture includes valid records, an intentionally malformed line, optional fields, and an unknown field. The parser retains raw fields and assigns `source_kind: synthetic_fixture`; validation issues are shown as issues rather than observations. The empty fixture is available from Journal as a deterministic empty-state preview.
 
-## P0 boundaries
+## Current boundaries
 
-- Explore, Collection, and Journal are in-memory views; no persistence is claimed.
+- Synthetic Explore and Collection fixture views remain in memory; real rtl_433 sessions and observations are persisted by Rust in the Tauri application-local-data directory.
 - “Synthetic demo” is shown on sample records, collection cards, and the journal summary.
 - Read-only RTL-SDR descriptor discovery is available from Explore; it does not open, tune, stream, reset, or modify a receiver.
-- Active reception/acquisition is not implemented. Future live decoding remains planned.
-- No `rtl_433`, SatDump, SDR++, SQLite, FFT, audio, I/Q, Python, ML, LLM, network, telemetry, or account integration is included.
-- The Tauri backend exposes only the typed read-only receiver discovery command.
+- Supervised `rtl_433` listening is bounded to the verified 433.92 MHz / 60-second preset and does not establish reception solely from process liveness.
+- No SatDump, SDR++, FFT, audio, I/Q, Python, ML, LLM, network, telemetry, or account integration is included.
+- The Tauri backend owns SQLite writes and exposes narrow typed Journal reads; Collection curation for real evidence is deferred to Task 004B.
 
 ## Prerequisites
 
 Verified for the development environment used for Task 001: Node.js 26.12.1, npm 11.20.0, Rust 1.99.1, Cargo 1.99.1, Tauri CLI 2.12.4, and WebKitGTK 4.1 development files. Linux package requirements follow the official Tauri 2 prerequisites for the distribution. No global package upgrade is required by this project.
 
-Task 002A receiver discovery is implemented; active decoder/device control remains future work. This README does not represent live decoding or acquisition as implemented.
+Task 002A receiver discovery, Task 003 supervised live decoding, and Task 004A durable sessions/observations are implemented. This README does not represent process liveness as proof of reception or decoder model fields as unique device identity.
 
 ## Task 002 receiver discovery
 

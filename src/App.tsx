@@ -18,7 +18,9 @@ import {
   type LiveEvent,
   type LiveObservation,
   type LiveState,
+  calculateLiveDurations,
 } from "./liveExpedition";
+import { getJournalSession, listJournalSessions, type JournalSession, type JournalSessionDetail } from "./journal";
 import type { NormalizedObservation, ParseResult } from "./types";
 
 type View = "explore" | "collection" | "journal";
@@ -30,6 +32,26 @@ function liveErrorMessage(error: unknown): string {
     if (message) return message;
   }
   return "The live expedition could not start. Rescan the receiver and try again.";
+}
+
+function journalErrorMessage(error: unknown): string {
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const message = (error as { message?: string }).message;
+    if (message) return message;
+  }
+  return "The local Journal could not be read. Confirm the desktop shell can access its application-local data directory.";
+}
+
+function journalOutcomeLabel(outcome: JournalSession["outcome"]): string {
+  switch (outcome) {
+    case "stopped": return "MANUALLY STOPPED";
+    case "ended": return "NATURALLY COMPLETED";
+    case "timeout": return "TIME LIMIT";
+    case "failed": return "FAILED";
+    case "cleanup_uncertain": return "CLEANUP UNCERTAIN";
+    case "interrupted": return "INTERRUPTED / RECOVERY";
+    default: return "IN PROGRESS";
+  }
 }
 
 function SourceBadge() {
@@ -60,6 +82,12 @@ function App() {
   const [liveEndedAt, setLiveEndedAt] = useState<number | null>(null);
   const [liveDecoderVersion, setLiveDecoderVersion] = useState<string | null>(null);
   const [liveReceiverSnapshot, setLiveReceiverSnapshot] = useState<ReceiverDescriptor | null>(null);
+  const [liveJournalPersisted, setLiveJournalPersisted] = useState<boolean | null>(null);
+  const [liveJournalError, setLiveJournalError] = useState<string | null>(null);
+  const [journalSessions, setJournalSessions] = useState<JournalSession[]>([]);
+  const [journalLoading, setJournalLoading] = useState(true);
+  const [journalError, setJournalError] = useState<string | null>(null);
+  const [journalDetail, setJournalDetail] = useState<JournalSessionDetail | null>(null);
   const liveRunRef = useRef<string | null>(null);
   const [, refreshElapsed] = useState(0);
 
@@ -67,7 +95,19 @@ function App() {
     if (!liveStartupStartedAt || liveState === "completed" || liveState === "failed" || liveState === "cleanup_uncertain" || liveState === "idle") return;
     const timer = window.setInterval(() => refreshElapsed((value) => value + 1), 250);
     return () => window.clearInterval(timer);
-  }, [liveStartupStartedAt]);
+  }, [liveStartupStartedAt, liveState]);
+
+  useEffect(() => {
+    if (view !== "journal") return;
+    let active = true;
+    setJournalLoading(true);
+    void Promise.resolve(listJournalSessions()).then((sessions) => {
+      if (active) { setJournalSessions(sessions); setJournalError(null); }
+    }).catch((error) => {
+      if (active) setJournalError(journalErrorMessage(error));
+    }).finally(() => { if (active) setJournalLoading(false); });
+    return () => { active = false; };
+  }, [view, liveState]);
 
   const loadFixture = (fixture: string = sampleJsonl) => {
     setLoading(true);
@@ -116,6 +156,8 @@ function App() {
     setLiveEndedAt(null);
     setLiveDecoderVersion(null);
     setLiveReceiverSnapshot(null);
+    setLiveJournalPersisted(null);
+    setLiveJournalError(null);
     try {
       const runId = await startLiveExpedition(selectedReceiver, (event: LiveEvent) => {
         if (!isCurrentLiveEvent(event, liveRunRef.current)) return;
@@ -147,9 +189,11 @@ function App() {
         } else {
           if (liveRunRef.current && liveRunRef.current !== event.data.runId) return;
           setLiveRunId(event.data.runId);
-          setLiveEndedAt(Date.now());
+           setLiveEndedAt(Date.now());
+           setLiveJournalPersisted(event.data.journalPersisted ?? null);
+           setLiveJournalError(event.data.journalError ?? null);
           setLiveState(event.data.outcome === "failed" ? "failed" : event.data.outcome === "cleanup_uncertain" ? "cleanup_uncertain" : "completed");
-          setLiveDiagnostics((current) => [...current, ...event.data.diagnosticTail].slice(-12));
+           setLiveDiagnostics((current) => [...current, ...event.data.diagnosticTail, ...(event.data.journalError ? [`journal: ${event.data.journalError}`] : [])].slice(-12));
         }
       });
       liveRunRef.current = liveRunRef.current ?? runId;
@@ -210,7 +254,7 @@ function App() {
           <small>No telemetry · no accounts</small>
         </div>
         <div className="version">
-          P0 FOUNDATION <span>0.1.0</span>
+          P1C JOURNAL <span>0.1.0</span>
         </div>
       </aside>
 
@@ -257,7 +301,9 @@ function App() {
             liveStartedAt={liveStartedAt}
             liveEndedAt={liveEndedAt}
             liveDecoderVersion={liveDecoderVersion}
-            liveReceiverSnapshot={liveReceiverSnapshot}
+             liveReceiverSnapshot={liveReceiverSnapshot}
+             liveJournalPersisted={liveJournalPersisted}
+             liveJournalError={liveJournalError}
             onStartLive={startLive}
             onStopLive={stopLive}
           />
@@ -272,6 +318,14 @@ function App() {
         {view === "journal" && (
           <Journal
             result={result}
+            sessions={journalSessions}
+            loading={journalLoading}
+            error={journalError}
+            detail={journalDetail}
+            onOpenSession={async (runId) => {
+              try { setJournalDetail(await getJournalSession(runId)); setJournalError(null); }
+              catch (error) { setJournalError(journalErrorMessage(error)); }
+            }}
             onLoad={() => loadFixture()}
             onLoadEmpty={() => loadFixture(emptyJsonl)}
           />
@@ -338,6 +392,8 @@ function Explore({
   liveStartupStartedAt,
   liveDecoderVersion,
   liveReceiverSnapshot,
+  liveJournalPersisted,
+  liveJournalError,
   onStartLive,
   onStopLive,
 }: {
@@ -364,6 +420,8 @@ function Explore({
   liveStartupStartedAt: number | null;
   liveDecoderVersion: string | null;
   liveReceiverSnapshot: ReceiverDescriptor | null;
+  liveJournalPersisted: boolean | null;
+  liveJournalError: string | null;
   onStartLive: () => void;
   onStopLive: () => void;
 }) {
@@ -417,6 +475,8 @@ function Explore({
         startupStartedAt={liveStartupStartedAt}
         decoderVersion={liveDecoderVersion}
         receiverSnapshot={liveReceiverSnapshot}
+        liveJournalPersisted={liveJournalPersisted}
+        liveJournalError={liveJournalError}
         onStart={onStartLive}
         onStop={onStopLive}
       />
@@ -464,7 +524,7 @@ function Explore({
             See the live expedition panel above <span>↗</span>
           </button>
           <div className="card-foot">
-            <span className="muted-text">temporary in-memory observations</span>
+            <span className="muted-text">live delivery · durable copy in Journal</span>
           </div>
         </article>
       </section>
@@ -524,6 +584,8 @@ function LivePanel({
   startupStartedAt,
   decoderVersion,
   receiverSnapshot,
+  liveJournalPersisted,
+  liveJournalError,
   onStart,
   onStop,
 }: {
@@ -538,13 +600,14 @@ function LivePanel({
   startupStartedAt: number | null;
   decoderVersion: string | null;
   receiverSnapshot: ReceiverDescriptor | null;
+  liveJournalPersisted: boolean | null;
+  liveJournalError: string | null;
   onStart: () => void;
   onStop: () => void;
 }) {
   const active = state === "preparing" || state === "starting_decoder" || state === "process_running" || state === "stopping";
   const now = Date.now();
-  const startupDuration = startupStartedAt ? Math.max(0, ((endedAt ?? now) - startupStartedAt) / 1000) : 0;
-  const duration = startedAt ? Math.max(0, ((endedAt ?? now) - startedAt) / 1000) : 0;
+  const { startupSeconds: startupDuration, listeningSeconds: duration } = calculateLiveDurations(startupStartedAt, startedAt, endedAt, now);
   return (
     <section className="live-panel" aria-labelledby="live-panel-title">
       <div className="live-heading">
@@ -566,10 +629,11 @@ function LivePanel({
       {!receiver && <p className="live-guidance">Choose an observed receiver above. Start is blocked until a current scan selection exists.</p>}
       {receiver && <p className="live-guidance">Selected: {receiver.usb.serial} · {receiver.usb.product ?? receiver.name ?? "descriptor not reported"}. Revalidation happens immediately before each start.</p>}
       {runId && <div className="live-provenance">
-        <p className="live-run">Run {runId} · source_kind <code>rtl_433_live</code> · not persisted</p>
+        <p className="live-run">Run {runId} · source_kind <code>rtl_433_live</code> · Rust-owned SQLite journal</p>
         <div><span>Decoder</span><strong>{decoderVersion ?? "Not reported"}</strong></div>
         <div><span>Receiver snapshot</span><strong>{receiverSnapshot ? `${receiverSnapshot.usb.product ?? receiverSnapshot.name ?? "Descriptor not reported"} · serial ${receiverSnapshot.usb.serial ?? "not reported"}` : "Not available"}</strong></div>
-        <div><span>Process state</span><strong>Alive does not establish tuner reception</strong></div>
+       <div><span>Process state</span><strong>Alive does not establish tuner reception</strong></div>
+       {liveJournalPersisted !== null && <div><span>Journal write</span><strong>{liveJournalPersisted ? "Committed" : `Not confirmed${liveJournalError ? ` · ${liveJournalError}` : ""}`}</strong></div>}
       </div>}
       {state === "completed" && observations.length === 0 && <div className="live-empty"><strong>Expedition ended with zero decoded observations.</strong><span>No decoder JSON objects were received during this bounded run. Review diagnostics below without inferring that a signal was present or absent.</span></div>}
       {state === "failed" && <div className="live-error" role="alert"><strong>Live expedition failed.</strong><span>Review the decoder diagnostics and receiver ownership state, then rescan before retrying.</span></div>}
@@ -889,10 +953,20 @@ function Collection({
 
 function Journal({
   result,
+  sessions,
+  loading,
+  error,
+  detail,
+  onOpenSession,
   onLoad,
   onLoadEmpty,
 }: {
   result: ParseResult | null;
+  sessions: JournalSession[];
+  loading: boolean;
+  error: string | null;
+  detail: JournalSessionDetail | null;
+  onOpenSession: (runId: string) => void;
   onLoad: () => void;
   onLoadEmpty: () => void;
 }) {
@@ -907,22 +981,31 @@ function Journal({
           </p>
         </div>
       </div>
+      {error && <div className="live-error" role="alert"><strong>Journal read failed.</strong><span>{error} Live session outcomes remain separate from this read failure.</span></div>}
+      {loading ? <div className="journal-sheet"><p>Reading the local journal…</p></div> : sessions.length > 0 ? <section className="journal-list" aria-label="Saved real expeditions">
+        <div className="section-heading"><div><p className="eyebrow">REAL DECODER / RTL-433</p><h2>Saved expeditions <span className="heading-count">{sessions.length}</span></h2></div></div>
+        {sessions.map((session) => <button className="journal-session-card" key={session.runId} onClick={() => onOpenSession(session.runId)}>
+          <div><strong>{journalOutcomeLabel(session.outcome)}</strong><span>{new Date(session.createdAtMs).toLocaleString()}</span></div>
+          <div><span>{session.receiverSnapshot.usb.product ?? session.receiverSnapshot.name ?? "Receiver descriptor not reported"}</span><span>{session.observationCount} decoded observation{session.observationCount === 1 ? "" : "s"}</span><span>{session.configuredFrequencyHz / 1_000_000} MHz</span></div>
+        </button>)}
+      </section> : <div className="journal-sheet"><div className="journal-note"><span>↳</span><p>No saved real expeditions yet. A real session is recorded even when the decoder produces zero valid JSON objects.</p></div></div>}
+      {detail && <section className="journal-sheet" aria-label="Saved expedition details"><div className="journal-header"><div><span className="source-badge"><span className="source-dot" />Real decoder / rtl_433</span><h2>Expedition {detail.session.runId}</h2><p>{journalOutcomeLabel(detail.session.outcome)} · {detail.observations.length} saved observations</p></div></div><div className="stats-row"><Stat label="Decoder" value={`${detail.session.decoderName} ${detail.session.decoderVersion ?? "version unknown"}`} /><Stat label="Receiver" value={detail.session.receiverSnapshot.usb.product ?? "Not reported"} /><Stat label="Diagnostics" value={detail.session.diagnostics.length} warning={detail.session.diagnostics.length > 0} /><Stat label="Persistence" value="SQLite · durable" /></div>{detail.observations.length > 0 ? <div className="live-observation-list">{detail.observations.map((observation) => <details className="live-observation" key={observation.observationId}><summary><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>line {observation.lineNumber} · saved real evidence</span></summary><div className="live-observation-meta">Receipt {new Date(observation.receiptTimestampMs).toLocaleString()} · configured {observation.configuredFrequencyHz / 1_000_000} MHz</div><pre>{observation.rawJson}</pre></details>)}</div> : <div className="live-empty"><strong>Zero decoded observations</strong><span>This is a durable session outcome, not a discovery or a claim that a signal was present or absent.</span></div>}{detail.session.diagnostics.length > 0 && <details className="live-diagnostics" open><summary>Bounded diagnostics</summary>{detail.session.diagnostics.map((diagnostic, index) => <code key={`${diagnostic.recordedAtMs}-${index}`}>{diagnostic.source}: {diagnostic.message}</code>)}</details>}</section>}
       <section className="journal-sheet">
         <div className="journal-header">
           <div className="journal-symbol">◒</div>
           <div>
             {result && <SourceBadge />}
             <h2>
-              {result ? "Sample expedition / replayed" : "No expeditions yet"}
+              {result ? "Synthetic sample / replayed" : sessions.length ? "Real expeditions are saved above" : "No synthetic expedition loaded"}
             </h2>
             <p>
               {result
                 ? "Read-only in-memory session summary"
-                : "Your first session will appear here after a local fixture is opened."}
+                : "Synthetic fixtures never enter the durable real journal."}
             </p>
           </div>
           <span className={`session-state ${result ? "complete" : "idle"}`}>
-            {result ? "REVIEWABLE" : "IDLE"}
+            {result ? "SYNTHETIC" : "IDLE"}
           </span>
         </div>
         <div className="stats-row">
@@ -936,7 +1019,7 @@ function Journal({
             warning={Boolean(result?.issues.length)}
           />
           <Stat label="Source" value={result ? "Synthetic" : "—"} />
-          <Stat label="Persistence" value="P0 · memory" />
+             <Stat label="Persistence" value="Synthetic · memory" />
         </div>
         <div className="journal-note">
           <span>↳</span>

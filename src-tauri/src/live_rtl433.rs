@@ -1,6 +1,7 @@
 use crate::receiver_discovery::{
     LibRtlSdrEnumerator, ReceiverDescriptor, ReceiverScan, discover_receivers,
 };
+use crate::storage::JournalStore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -19,8 +20,8 @@ use tauri::ipc::Channel;
 pub const CONFIGURED_FREQUENCY_HZ: u64 = 433_920_000;
 pub const MAX_DURATION_SECONDS: u64 = 60;
 const MAX_LINE_BYTES: usize = 64 * 1024;
-const MAX_DIAGNOSTICS: usize = 32;
-const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_DIAGNOSTICS: usize = 32;
+pub(crate) const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_OBSERVATIONS: u64 = 512;
 const MAX_ISSUES: u64 = 128;
 const SUPERVISOR_GRACE_SECONDS: u64 = 5;
@@ -67,6 +68,8 @@ pub enum LiveEvent {
         exit_code: Option<i32>,
         observation_count: u64,
         diagnostic_tail: Vec<String>,
+        journal_persisted: bool,
+        journal_error: Option<String>,
     },
 }
 
@@ -171,17 +174,38 @@ struct StreamLine {
 #[derive(Clone)]
 pub struct DecoderManager {
     session: Arc<Mutex<Option<SessionControl>>>,
+    storage: Option<Arc<JournalStore>>,
 }
 
 impl Default for DecoderManager {
     fn default() -> Self {
+        #[cfg(test)]
+        let storage = {
+            let path = std::env::temp_dir().join(format!(
+                "rf-pokedex-test-journal-{}-{:?}-{}.sqlite",
+                std::process::id(),
+                std::thread::current().id(),
+                now_ms()
+            ));
+            JournalStore::open(path).ok().map(Arc::new)
+        };
+        #[cfg(not(test))]
+        let storage = None;
         Self {
             session: Arc::new(Mutex::new(None)),
+            storage,
         }
     }
 }
 
 impl DecoderManager {
+    pub fn with_storage(storage: JournalStore) -> Self {
+        Self {
+            session: Arc::new(Mutex::new(None)),
+            storage: Some(Arc::new(storage)),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn is_reserved(&self) -> bool {
         self.session
@@ -231,7 +255,7 @@ impl DecoderManager {
                 }
             }
             let _ = stop.send(());
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(6);
             while Instant::now() < deadline {
                 if self
                     .session
@@ -275,6 +299,21 @@ fn start_live_expedition_inner(
     let run_id = format!("rtl433-{}-{}", now_ms(), std::process::id());
     let started_at = Instant::now();
     let (stop_rx, cancel) = state.reserve(run_id.clone(), Some(channel.clone()), started_at)?;
+    let storage = match state.storage.clone() {
+        Some(storage) => storage,
+        None => {
+            state.clear_if(&run_id);
+            return Err(LiveError::Internal {
+                message: "journal storage is unavailable; live expedition was not started".into(),
+            });
+        }
+    };
+    if let Err(error) = storage.create_session(&run_id, &receiver, now_ms() as i64) {
+        state.clear_if(&run_id);
+        return Err(LiveError::Internal {
+            message: format!("journal session could not be reserved: {error}"),
+        });
+    }
     let manager = state.clone();
     let return_id = run_id.clone();
     let clear_id = run_id.clone();
@@ -293,6 +332,23 @@ fn start_live_expedition_inner(
         if cancel.load(Ordering::Acquire)
             && !matches!(&preparation, Err(LiveError::CleanupUncertain { .. }))
         {
+            let (journal_persisted, journal_error) = finalize_session(
+                &storage,
+                &run_id,
+                "stopped",
+                None,
+                &["expedition cancelled before decoder start".into()],
+            );
+            if let Some(error) = &journal_error {
+                send_channel_event(
+                    &channel,
+                    LiveEvent::Diagnostic {
+                        run_id: run_id.clone(),
+                        stream: "journal".into(),
+                        message: format!("could not finalize stopped session: {error}"),
+                    },
+                );
+            }
             send_channel_event(
                 &channel,
                 LiveEvent::Ended {
@@ -301,12 +357,31 @@ fn start_live_expedition_inner(
                     exit_code: None,
                     observation_count: 0,
                     diagnostic_tail: vec!["expedition cancelled before decoder start".into()],
+                    journal_persisted,
+                    journal_error,
                 },
             );
         } else {
             match preparation {
                 Ok((version, validated_receiver)) => {
                     if cancel.load(Ordering::Acquire) {
+                        let (journal_persisted, journal_error) = finalize_session(
+                            &storage,
+                            &run_id,
+                            "stopped",
+                            None,
+                            &["expedition cancelled before decoder start".into()],
+                        );
+                        if let Some(error) = &journal_error {
+                            send_channel_event(
+                                &channel,
+                                LiveEvent::Diagnostic {
+                                    run_id: run_id.clone(),
+                                    stream: "journal".into(),
+                                    message: format!("could not finalize stopped session: {error}"),
+                                },
+                            );
+                        }
                         send_channel_event(
                             &channel,
                             LiveEvent::Ended {
@@ -317,6 +392,8 @@ fn start_live_expedition_inner(
                                 diagnostic_tail: vec![
                                     "expedition cancelled before decoder start".into(),
                                 ],
+                                journal_persisted,
+                                journal_error,
                             },
                         );
                     } else {
@@ -329,6 +406,7 @@ fn start_live_expedition_inner(
                             cancel,
                             started_at,
                             decoder_executable(),
+                            storage.clone(),
                         );
                         if !released {
                             return;
@@ -336,6 +414,7 @@ fn start_live_expedition_inner(
                     }
                 }
                 Err(error) => {
+                    let cleanup_uncertain = matches!(error, LiveError::CleanupUncertain { .. });
                     send_channel_event(
                         &channel,
                         LiveEvent::Diagnostic {
@@ -344,20 +423,36 @@ fn start_live_expedition_inner(
                             message: error.to_string(),
                         },
                     );
-                    let cleanup_uncertain = matches!(error, LiveError::CleanupUncertain { .. });
+                    let outcome = if cleanup_uncertain {
+                        "cleanup_uncertain"
+                    } else {
+                        "failed"
+                    };
+                    let diagnostic_tail = vec![error.to_string()];
+                    let (journal_persisted, journal_error) =
+                        finalize_session(&storage, &run_id, outcome, None, &diagnostic_tail);
+                    if let Some(finalize_error) = &journal_error {
+                        send_channel_event(
+                            &channel,
+                            LiveEvent::Diagnostic {
+                                run_id: run_id.clone(),
+                                stream: "journal".into(),
+                                message: format!(
+                                    "could not finalize {outcome} session: {finalize_error}"
+                                ),
+                            },
+                        );
+                    }
                     send_channel_event(
                         &channel,
                         LiveEvent::Ended {
                             run_id: run_id.clone(),
-                            outcome: if cleanup_uncertain {
-                                "cleanup_uncertain"
-                            } else {
-                                "failed"
-                            }
-                            .into(),
+                            outcome: outcome.into(),
                             exit_code: None,
                             observation_count: 0,
-                            diagnostic_tail: vec![error.to_string()],
+                            diagnostic_tail,
+                            journal_persisted,
+                            journal_error,
                         },
                     );
                     if cleanup_uncertain {
@@ -718,6 +813,7 @@ fn supervise(
     cancel: Arc<AtomicBool>,
     started_at: Instant,
     executable: String,
+    storage: Arc<JournalStore>,
 ) -> bool {
     emit_stage(
         &channel,
@@ -732,6 +828,9 @@ fn supervise(
     ) {
         Ok(child) => child,
         Err(error) => {
+            let diagnostic_tail = vec![error.to_string()];
+            let (journal_persisted, journal_error) =
+                finalize_session(&storage, &run_id, "failed", None, &diagnostic_tail);
             send_channel_event(
                 &channel,
                 LiveEvent::Diagnostic {
@@ -747,12 +846,57 @@ fn supervise(
                     outcome: "failed".into(),
                     exit_code: None,
                     observation_count: 0,
-                    diagnostic_tail: vec![error.to_string()],
+                    diagnostic_tail,
+                    journal_persisted,
+                    journal_error,
                 },
             );
             return true;
         }
     };
+    if let Err(error) = storage.mark_started(&run_id, &version, &receiver, now_ms() as i64) {
+        let message = format!("journal write failed before decoder start: {error}");
+        let reaped = request_child_stop(&mut child);
+        let outcome = if reaped {
+            "failed"
+        } else {
+            "cleanup_uncertain"
+        };
+        let diagnostic_tail = vec![message.clone()];
+        let (journal_persisted, journal_error) =
+            finalize_session(&storage, &run_id, outcome, None, &diagnostic_tail);
+        send_channel_event(
+            &channel,
+            LiveEvent::Diagnostic {
+                run_id: run_id.clone(),
+                stream: "journal".into(),
+                message,
+            },
+        );
+        if let Some(error) = &journal_error {
+            send_channel_event(
+                &channel,
+                LiveEvent::Diagnostic {
+                    run_id: run_id.clone(),
+                    stream: "journal".into(),
+                    message: format!("could not finalize {outcome} session: {error}"),
+                },
+            );
+        }
+        send_channel_event(
+            &channel,
+            LiveEvent::Ended {
+                run_id,
+                outcome: outcome.into(),
+                exit_code: None,
+                observation_count: 0,
+                diagnostic_tail,
+                journal_persisted,
+                journal_error,
+            },
+        );
+        return reaped;
+    }
     emit_stage(
         &channel,
         &run_id,
@@ -777,6 +921,7 @@ fn supervise(
         stop_rx,
         Duration::from_secs(MAX_DURATION_SECONDS + SUPERVISOR_GRACE_SECONDS),
         cancel,
+        Some(storage),
     )
 }
 
@@ -796,6 +941,7 @@ fn supervise_child(
     stop_rx: mpsc::Receiver<()>,
     max_runtime: Duration,
     cancel: Arc<AtomicBool>,
+    storage: Option<Arc<JournalStore>>,
 ) -> bool {
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take().expect("stderr was piped");
@@ -810,6 +956,7 @@ fn supervise_child(
     let mut outcome = "ended";
     let mut stopping = false;
     let mut child_status = None;
+    let mut storage_failed = false;
     let deadline = Instant::now() + max_runtime;
     loop {
         while let Ok(record) = line_rx.try_recv() {
@@ -821,6 +968,8 @@ fn supervise_child(
                 &mut observations,
                 &mut issues,
                 &mut diagnostics,
+                storage.as_ref(),
+                &mut storage_failed,
             );
         }
         if child_status.is_none()
@@ -829,6 +978,11 @@ fn supervise_child(
         {
             stopping = true;
             outcome = "stopped";
+            request_child_stop(child);
+        }
+        if child_status.is_none() && !stopping && storage_failed {
+            stopping = true;
+            outcome = "cleanup_uncertain";
             request_child_stop(child);
         }
         if child_status.is_none() && !stopping && Instant::now() >= deadline {
@@ -851,6 +1005,8 @@ fn supervise_child(
                     &mut observations,
                     &mut issues,
                     &mut diagnostics,
+                    storage.as_ref(),
+                    &mut storage_failed,
                 );
             }
             let status = child_status.take().expect("child status was checked");
@@ -861,24 +1017,72 @@ fn supervise_child(
             } else {
                 "failed".into()
             };
+            let final_outcome = if storage_failed {
+                "cleanup_uncertain".to_owned()
+            } else {
+                final_outcome
+            };
+            let diagnostic_tail: Vec<String> = diagnostics.into_iter().collect();
+            let (journal_persisted, journal_error) = if let Some(storage) = &storage {
+                finalize_session(
+                    storage,
+                    run_id,
+                    &final_outcome,
+                    status.code(),
+                    &diagnostic_tail,
+                )
+            } else {
+                (false, Some("journal storage is unavailable".into()))
+            };
+            if let Some(error) = &journal_error {
+                channel.send(LiveEvent::Diagnostic {
+                    run_id: run_id.to_owned(),
+                    stream: "journal".into(),
+                    message: format!("could not finalize {final_outcome} session: {error}"),
+                });
+            }
             channel.send(LiveEvent::Ended {
                 run_id: run_id.to_owned(),
                 outcome: final_outcome,
                 exit_code: status.code(),
                 observation_count: observations,
-                diagnostic_tail: diagnostics.into_iter().collect(),
+                diagnostic_tail,
+                journal_persisted,
+                journal_error,
             });
             let _ = stdout_handle.join();
             let _ = stderr_handle.join();
             break;
         }
         if child_status.is_some() && Instant::now() >= deadline + STREAM_DRAIN_TIMEOUT {
+            let diagnostic_tail: Vec<String> = diagnostics.into_iter().collect();
+            let exit_code = child_status.as_ref().and_then(|status| status.code());
+            let (journal_persisted, journal_error) = if let Some(storage) = &storage {
+                finalize_session(
+                    storage,
+                    run_id,
+                    "cleanup_uncertain",
+                    exit_code,
+                    &diagnostic_tail,
+                )
+            } else {
+                (false, Some("journal storage is unavailable".into()))
+            };
+            if let Some(error) = &journal_error {
+                channel.send(LiveEvent::Diagnostic {
+                    run_id: run_id.to_owned(),
+                    stream: "journal".into(),
+                    message: format!("could not finalize cleanup_uncertain session: {error}"),
+                });
+            }
             channel.send(LiveEvent::Ended {
                 run_id: run_id.to_owned(),
                 outcome: "cleanup_uncertain".into(),
-                exit_code: child_status.as_ref().and_then(|status| status.code()),
+                exit_code,
                 observation_count: observations,
-                diagnostic_tail: diagnostics.into_iter().collect(),
+                diagnostic_tail,
+                journal_persisted,
+                journal_error,
             });
             return false;
         }
@@ -895,10 +1099,20 @@ fn process_stream_line<S: EventSink>(
     observations: &mut u64,
     issues: &mut u64,
     diagnostics: &mut VecDeque<String>,
+    storage: Option<&Arc<JournalStore>>,
+    storage_failed: &mut bool,
 ) {
     let line = String::from_utf8_lossy(&record.bytes).into_owned();
     if record.stream == "stderr" {
         push_diagnostic(diagnostics, line.clone());
+        if let Some(storage) = storage {
+            if storage
+                .record_diagnostic(run_id, "stderr", &line, now_ms() as i64)
+                .is_err()
+            {
+                *storage_failed = true;
+            }
+        }
         channel.send(LiveEvent::Diagnostic {
             run_id: run_id.to_owned(),
             stream: "stderr".into(),
@@ -931,6 +1145,11 @@ fn process_stream_line<S: EventSink>(
     match parse_json_line(run_id, *line_number, &line) {
         Ok(observation) => {
             *observations += 1;
+            if let Some(storage) = storage {
+                if storage.record_observation(&observation).is_err() {
+                    *storage_failed = true;
+                }
+            }
             if *observations <= MAX_OBSERVATIONS {
                 channel.send(LiveEvent::Observation(observation));
             } else if *observations == MAX_OBSERVATIONS + 1 {
@@ -943,6 +1162,14 @@ fn process_stream_line<S: EventSink>(
         }
         Err(message) => {
             *issues += 1;
+            if let Some(storage) = storage {
+                if storage
+                    .record_diagnostic(run_id, "parser", &message, now_ms() as i64)
+                    .is_err()
+                {
+                    *storage_failed = true;
+                }
+            }
             if *issues <= MAX_ISSUES {
                 channel.send(LiveEvent::Issue {
                     run_id: run_id.to_owned(),
@@ -1090,6 +1317,19 @@ fn now_ms() -> u128 {
         .as_millis()
 }
 
+fn finalize_session(
+    storage: &JournalStore,
+    run_id: &str,
+    outcome: &str,
+    exit_code: Option<i32>,
+    diagnostic_tail: &[String],
+) -> (bool, Option<String>) {
+    match storage.finish_session(run_id, outcome, exit_code, now_ms() as i64, diagnostic_tail) {
+        Ok(()) => (true, None),
+        Err(error) => (false, Some(error)),
+    }
+}
+
 pub fn shutdown(manager: &DecoderManager) {
     manager.stop();
 }
@@ -1163,6 +1403,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn command_channel_fake_decoder_reaches_started_and_terminal_and_releases_owner() {
+        let _env_lock = crate::TEST_ENV_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap();
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
 
@@ -1173,7 +1417,7 @@ mod tests {
         ));
         fs::write(
             &path,
-            "#!/bin/sh\nprintf '%s\\n' '{\"model\":\"fake\"}'\nprintf '%s\\n' 'fake diagnostic' >&2\nsleep 10\n",
+            "#!/bin/sh\nprintf '%s\\n' '{\"model\":\"fake\"}'\nprintf '%s\\n' 'fake diagnostic' >&2\nexec sleep 1\n",
         )
         .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1293,6 +1537,8 @@ mod tests {
             exit_code: Some(process.exit_code),
             observation_count: 1,
             diagnostic_tail: vec!["fixture diagnostic".into()],
+            journal_persisted: true,
+            journal_error: None,
         });
         events
     }
@@ -1400,6 +1646,7 @@ mod tests {
             mpsc::channel().1,
             Duration::from_secs(2),
             Arc::new(AtomicBool::new(false)),
+            None,
         );
         let events = sink.0.lock().unwrap();
         assert!(matches!(
@@ -1430,6 +1677,7 @@ mod tests {
             stop_rx,
             Duration::from_secs(2),
             Arc::new(AtomicBool::new(false)),
+            None,
         );
         stopper.join().unwrap();
         assert!(
@@ -1449,6 +1697,7 @@ mod tests {
             mpsc::channel().1,
             Duration::from_millis(50),
             Arc::new(AtomicBool::new(false)),
+            None,
         );
         assert!(
             matches!(sink.0.lock().unwrap().last(), Some(LiveEvent::Ended { outcome, .. }) if outcome == "timeout")
@@ -1466,6 +1715,7 @@ mod tests {
             mpsc::channel().1,
             Duration::from_secs(2),
             Arc::new(AtomicBool::new(false)),
+            None,
         );
         assert!(
             matches!(sink.0.lock().unwrap().last(), Some(LiveEvent::Ended { outcome, exit_code: Some(7), .. }) if outcome == "failed")
@@ -1546,5 +1796,45 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn fake_decoder_supervisor_persists_observation_before_channel_delivery() {
+        let path = std::env::temp_dir().join(format!(
+            "rf-pokedex-supervisor-journal-{}-{}.sqlite",
+            std::process::id(),
+            now_ms()
+        ));
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let receiver = test_receiver();
+        store
+            .create_session("fixture-persisted", &receiver, now_ms() as i64)
+            .unwrap();
+        store
+            .mark_started(
+                "fixture-persisted",
+                "fake decoder 1",
+                &receiver,
+                now_ms() as i64,
+            )
+            .unwrap();
+        let mut child = fixture_child("printf '%s\\n' '{\"model\":\"fixture\",\"unknown\":true}'");
+        let sink = VecSink::default();
+        supervise_child(
+            "fixture-persisted",
+            &mut child,
+            sink,
+            mpsc::channel().1,
+            Duration::from_secs(2),
+            Arc::new(AtomicBool::new(false)),
+            Some(Arc::new(store)),
+        )
+        .then_some(());
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let detail = reopened.get_session("fixture-persisted").unwrap().unwrap();
+        assert_eq!(detail.session.outcome.as_deref(), Some("ended"));
+        assert_eq!(detail.observations.len(), 1);
+        assert_eq!(detail.observations[0].fields["unknown"], true);
+        let _ = std::fs::remove_file(path);
     }
 }

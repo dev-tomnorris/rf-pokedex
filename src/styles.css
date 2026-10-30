@@ -625,6 +625,43 @@ button:focus-visible {
   background: #171f20;
   overflow: hidden;
 }
+
+.journal-list {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.journal-session-card {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.journal-session-card:hover,
+.journal-session-card:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.journal-session-card > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  justify-content: space-between;
+}
+
+.journal-session-card span {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
 .journal-header {
   display: flex;
   align-items: center;

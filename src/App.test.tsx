@@ -231,3 +231,47 @@ describe("receiver scan panel", () => {
     expect(container.textContent).toContain("Expedition ended with zero decoded observations");
   });
 });
+
+describe("durable journal", () => {
+  it("loads saved real sessions and observation details through typed reads", async () => {
+    invokeMock.mockImplementation((command, args) => {
+      if (command === "list_journal_sessions") {
+        return Promise.resolve([{
+          runId: "saved-run",
+          sourceKind: "rtl_433_live",
+          createdAtMs: 1,
+          startedAtMs: 2,
+          endedAtMs: 3,
+          decoderName: "rtl_433",
+          decoderVersion: "25.12",
+          configuredFrequencyHz: 433920000,
+          maxDurationSeconds: 60,
+          listeningDurationMs: 1,
+          receiverSnapshot: { index: 0, name: "Receiver", usb: { manufacturer: "Test", product: "Dongle", serial: "S1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "S1", warning: null } },
+          outcome: "ended",
+          exitCode: 0,
+          observationCount: 0,
+          diagnostics: [],
+        }]);
+      }
+      if (command === "get_journal_session") {
+        expect((args as { runId: string }).runId).toBe("saved-run");
+        return Promise.resolve({ session: { runId: "saved-run", sourceKind: "rtl_433_live", createdAtMs: 1, startedAtMs: 2, endedAtMs: 3, decoderName: "rtl_433", decoderVersion: "25.12", configuredFrequencyHz: 433920000, maxDurationSeconds: 60, listeningDurationMs: 1, receiverSnapshot: { index: 0, name: "Receiver", usb: { manufacturer: "Test", product: "Dongle", serial: "S1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "S1", warning: null } }, outcome: "ended", exitCode: 0, observationCount: 1, diagnostics: [] }, observations: [{ observationId: "saved-run:1", sessionId: "saved-run", lineNumber: 1, rawJson: '{"unknown":true}', fields: { unknown: true }, sourceKind: "rtl_433_live", receiptTimestampMs: 4, decoderTimestamp: null, model: null, protocol: null, configuredFrequencyHz: 433920000, reportedFrequency: null, reportedRssi: null, reportedSnr: null }] });
+      }
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const journalButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Journal"));
+    await act(async () => { journalButton?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Saved expeditions");
+    expect(container.textContent).toContain("Dongle");
+    const saved = container.querySelector<HTMLButtonElement>(".journal-session-card");
+    await act(async () => { saved?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("{\"unknown\":true}");
+    expect(container.textContent).toContain("saved real evidence");
+  });
+});

@@ -23,7 +23,7 @@ export type LiveEvent =
   | { event: "observation"; data: LiveObservation }
   | { event: "diagnostic"; data: { runId: string; stream: string; message: string } }
   | { event: "issue"; data: { runId: string; lineNumber: number; message: string; rawLine: string } }
-  | { event: "ended"; data: { runId: string; outcome: string; exitCode: number | null; observationCount: number; diagnosticTail: string[] } };
+  | { event: "ended"; data: { runId: string; outcome: string; exitCode: number | null; observationCount: number; diagnosticTail: string[]; journalPersisted: boolean; journalError: string | null } };
 
 export type LiveState = "idle" | "preparing" | "starting_decoder" | "process_running" | "stopping" | "completed" | "failed" | "cleanup_uncertain";
 
@@ -39,6 +39,18 @@ export function parseLiveEvent(value: unknown): LiveEvent | null {
 
 export function isCurrentLiveEvent(event: LiveEvent, activeRunId: string | null): boolean {
   return activeRunId === null || event.data.runId === activeRunId;
+}
+
+export function calculateLiveDurations(
+  startupStartedAt: number | null,
+  startedAt: number | null,
+  endedAt: number | null,
+  now: number,
+): { startupSeconds: number; listeningSeconds: number } {
+  return {
+    startupSeconds: startupStartedAt === null ? 0 : Math.max(0, ((startedAt ?? endedAt ?? now) - startupStartedAt) / 1000),
+    listeningSeconds: startedAt === null ? 0 : Math.max(0, ((endedAt ?? now) - startedAt) / 1000),
+  };
 }
 
 export async function startLiveExpedition(receiver: ReceiverDescriptor, onEvent: (event: LiveEvent) => void) {

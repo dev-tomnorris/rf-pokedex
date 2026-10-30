@@ -25,3 +25,4 @@ log = "0.4"
 libc = "0.2"
 tauri = { version = "2.12.5", features = ["test"] }
 tauri-plugin-log = "2"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
