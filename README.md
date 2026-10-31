@@ -1,53 +1,87 @@
 # RF Pokédex
 
-RF Pokédex is a local-first Tauri 2 desktop workspace for exploring and preserving RF observations. The current P1C implementation provides a clearly synthetic sample expedition, read-only RTL-SDR receiver discovery, supervised live rtl_433 listening, and a durable local SQLite journal.
+**An evidence-first radio discovery workstation.** Explore real signals, investigate what the receiver measured, preserve field notes and decoder evidence, and gradually learn DSP and machine learning—all through a local-first Linux desktop app.
 
-## Run locally
+> **Product principle:** Guided discovery without sacrificing technical control. Choose a goal, scan/tune/receive with an appropriate engine, inspect the evidence, investigate unknowns, curate genuine discoveries, and decide what to explore next.
+
+**Current status (2026-10-31):** P0 desktop foundation and P1 receiver discovery, supervised `rtl_433` sessions, durable SQLite Journal, and evidence-backed curated Collection are implemented. Real RTL-SDR enumeration and bounded decoder-process lifecycle have been hardware-tested using a Nooelec SMArt XTR v5. A real sensor decode and satellite imagery capture have **not** yet been demonstrated. The Collection intentionally has no real specimen until a real saved decoder observation can support one. Synthetic Sample Gallery entries are clearly separated and read-only.
+
+## What are we building?
+
+RF Pokédex is **not** intended to replace the sophisticated live-radio controls of SDR++ or the satellite demodulation pipelines of SatDump. Its differentiator is a coherent scientific discovery loop across sources and processing engines:
+
+**Choose discovery goal → scan/tune/listen/receive → detect and decode → preserve evidence → investigate with DSP/ML → curate and learn → plan next expedition.**
+
+- **Guided Explore:** choose Wireless Sensors, Weather Radio, Satellites, Unknown Signals, or other modes. The application proposes sensible settings and shows why. Planned modes are labeled as such.
+- **Manual Explore:** inspect/override supported frequency, receiver, gain, sample rate, duration, mode and coverage. Advanced control should never be hidden behind a simplified-only interface.
+- **Journal:** permanent records of actual sessions, including useful zero-decode attempts, equipment, settings, outcomes and diagnostics.
+- **Collection:** user-curated discoveries backed by saved real decoder observations. No model-name-based claims of unique physical identity.
+- **Spectrum Laboratory (planned):** reproducible offline I/Q analysis, FFT/waterfall, signal measurements, replay, feature extraction and ML experiments; selective live spectrum later.
+- **Orbital (planned):** import SatDump products, execute verified offline pipelines, then supervise live satellite reception when equipment and passes permit.
+- **AI Field Guide (planned):** optional, locally grounded explanations of evidence and failures; not an LLM demodulator.
+
+Read the [User Guide](docs/USER_GUIDE.md) for the intended end-to-end experience and what is available today. Read [Technology & Integrations](docs/TECHNOLOGY_AND_INTEGRATIONS.md) for what SDR++, SatDump, `rtl_433`, DSP and RF Pokédex each do. The [Product Roadmap](docs/PRODUCT_ROADMAP.md) and [ML/AI Research Plan](docs/ML_AI_RESEARCH_PLAN.md) capture our complete agreed direction, including all seven research goals. The [RF Glossary](docs/RF_GLOSSARY.md) explains terminology.
+
+## Quick start — existing implementation
 
 ```bash
 npm install
-npm run dev
-```
-
-Run the desktop shell with the Tauri CLI. On shells where Cargo is installed through rustup, load its environment first:
-
-```bash
 source "$HOME/.cargo/env"
 npm run tauri dev
 ```
 
-## Checks
+On the current Omarchy/NVIDIA setup, the following workaround has been useful where the standard Wayland webview has problems:
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=x11 npm run tauri dev
+```
+
+Run checks:
 
 ```bash
 npm run typecheck
-npm test
+npm test -- --run
 npm run build
-source "$HOME/.cargo/env" && cargo check --manifest-path src-tauri/Cargo.toml
-source "$HOME/.cargo/env" && cargo test --manifest-path src-tauri/Cargo.toml
-source "$HOME/.cargo/env" && npm run tauri build
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo check --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run tauri build
 ```
 
-The frontend uses a small typed JSONL adapter. The checked-in fixture includes valid records, an intentionally malformed line, optional fields, and an unknown field. The parser retains raw fields and assigns `source_kind: synthetic_fixture`; validation issues are shown as issues rather than observations. The empty fixture is available from Journal as a deterministic empty-state preview.
+The reference development environment has used Node.js 26.12.1, npm 11.20.0, Rust/Cargo 1.99.1, Tauri CLI 2.12.4 and WebKitGTK 4.1 development dependencies. Verify your *installed* versions; these are recorded environment facts, not universal minimums. Do not perform full OS upgrades just to satisfy a speculative requirement.
 
-## Current boundaries
+### Implemented behavior and boundaries
 
-- Synthetic Explore and the separate Sample Gallery remain in memory; real rtl_433 sessions, observations, and user-curated discoveries are persisted by Rust in the Tauri application-local-data directory.
-- “Synthetic demo” is shown only on sample records and the read-only Sample Gallery. Curated Collection cards use a distinct real-decoder provenance badge.
-- Read-only RTL-SDR descriptor discovery is available from Explore; it does not open, tune, stream, reset, or modify a receiver.
-- Supervised `rtl_433` listening is bounded to the verified 433.92 MHz / 60-second preset and does not establish reception solely from process liveness.
-- No SatDump, SDR++, FFT, audio, I/Q, Python, ML, LLM, network, telemetry, or account integration is included.
-- The Tauri backend owns SQLite writes and exposes narrow typed Journal and Collection commands. Real discoveries require explicit user selection of saved observations; synthetic samples cannot be promoted.
+- **Explore:** explicit read-only `librtlsdr` device enumeration and session-only receiver selection; safe serial revalidation before decoder start. No arbitrary USB-index fallback for acquisition.
+- **Live sensor session:** supervised `rtl_433` 25.12 on a fixed 433.92 MHz / 60-second preset, JSON observation ingestion, lifecycle and cleanup diagnostics, and explicit provenance. Decoder-process liveness alone does not establish sample reception or a decoded device.
+- **Local storage:** Rust-managed SQLite database in Tauri app-local data. Completed, manually stopped, failed and interrupted real sessions can be distinguished. Real observations are retained with raw evidence and can be curated by the user.
+- **Synthetic demo:** offline fixture parsing with validation issues, sample expedition and read-only Sample Gallery. Synthetic data never enters the real Collection.
+- **Not yet implemented:** profile/frequency selection beyond the preset; general frequency surveying; native I/Q capture; measured waterfall/FFT; NOAA/FM audio; SatDump orchestration/import; radiosondes; ML; local LLM; cloud accounts.
 
-## Prerequisites
+### Safety and honest evidence
 
-Verified for the development environment used for Task 001: Node.js 26.12.1, npm 11.20.0, Rust 1.99.1, Cargo 1.99.1, Tauri CLI 2.12.4, and WebKitGTK 4.1 development files. Linux package requirements follow the official Tauri 2 prerequisites for the distribution. No global package upgrade is required by this project.
+This is a passive-reception project, local-first by default. Never label synthetic UI graphics as measured RF or a guessed classification as a confirmed physical identity. A quiet session is valid; a decoded event is not necessarily a unique device. One process owns one dongle at a time. No automatic background transmission or unauthorized access to protected communications.
 
-Task 002A receiver discovery, Task 003 supervised live decoding, Task 004A durable sessions/observations, and Task 004B curated real-evidence discoveries are implemented. This README does not represent process liveness as proof of reception or decoder model fields as unique device identity.
+## Architecture and development discipline
 
-## Task 002 receiver discovery
+- **Tauri/Rust:** hardware access, native processes, ownership, local storage and normalized evidence.
+- **React/TypeScript:** guided/manual interface, provenance, Journal, Collection, and future visualization.
+- **External engines:** `rtl_433` now; SatDump later for satellite processing; SDR++ optional independent companion/interoperability candidate.
+- **Scientific data:** SQLite for relationships/metadata; bounded files for I/Q, audio/images and other artifacts. Evaluate **SigMF** for recorded-signal metadata rather than creating an incompatible format without need.
+- **ML/AI:** baseline DSP/statistics first; reproducible datasets and held-out tests; models only when demonstrably useful. DGX Spark is optional compute, not a requirement for daily exploration.
 
-The Explore receiver panel performs an explicit, user-triggered read-only scan through the locally installed `librtlsdr` shared library. The Rust adapter dynamically loads `librtlsdr.so.0` (then `librtlsdr.so`) and calls only `rtlsdr_get_device_count`, `rtlsdr_get_device_name`, and `rtlsdr_get_device_usb_strings` from the official header. It never calls `rtlsdr_open`, tuning, streaming, reset, EEPROM, `rtl_test`, or `rtl_eeprom`.
+OpenCode work remains **task-scoped and human-reviewed**: inspect installed software/docs, implement one milestone, run tests and hardware tests separately, report results and limitations, and stop without autonomous commit/push.
 
-USB serial is treated as a current-scan identity candidate only when non-empty and unique. Duplicate or missing serials fall back to the temporary enumeration index with an explicit warning; indices are never persisted. The panel does not claim that a receiver is free, ready, connected for acquisition, or locked. A later acquisition task must re-enumerate and validate any selection.
+## Next milestone
 
-The verified local runtime is `librtlsdr 2.0.3`. The dynamic-loading approach keeps a missing shared library as a structured scan error instead of making the application fail at link time. The device descriptor API is intentionally small and does not attempt tuner detection or generalized SDR abstraction.
+**Task 005 — Exploration Profiles:** add safe Wireless Sensor profiles (433.92 and 315 MHz), a documented manual/advanced preset within the `rtl_433` engine's scope, explicit coverage/dwell settings for any sequential hopping, and persistent metadata for what was actually monitored. This task must **not** implement NOAA/FM decoding, SatDump, or generic SDR++ emulation. See [Task 005 specification](tasks/TASK_005_EXPLORATION_PROFILES.md).
+
+## References
+
+- [`rtl_433` documentation](https://github.com/merbanan/rtl_433/blob/master/docs/STARTING.md)
+- [SDR++ official project](https://github.com/AlexandreRouma/SDRPlusPlus)
+- [SatDump official documentation](https://docs.satdump.org/index.html)
+- [SigMF recording metadata specification](https://sigmf.org/)
+- [Tauri v2 documentation](https://v2.tauri.app/)
+
+**Naming note:** RF Pokédex is a working product name and playful inspiration, not an affiliation with Pokémon or Nintendo. Avoid copying protected artwork, branding or device designs.
