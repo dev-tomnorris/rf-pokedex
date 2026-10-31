@@ -19,6 +19,9 @@ import {
   type LiveObservation,
   type LiveState,
   calculateLiveDurations,
+  type ExplorationPlan,
+  type ExplorationProfileId,
+  type ExplorationProfileRequest,
 } from "./liveExpedition";
 import { createDiscovery, getDiscovery, getJournalSession, listDiscoveries, listJournalSessions, type Discovery, type DiscoveryDetail, type EvidenceLabel, type JournalObservation, type JournalSession, type JournalSessionDetail } from "./journal";
 import type { NormalizedObservation, ParseResult } from "./types";
@@ -52,6 +55,10 @@ function journalOutcomeLabel(outcome: JournalSession["outcome"]): string {
     case "interrupted": return "INTERRUPTED / RECOVERY";
     default: return "IN PROGRESS";
   }
+}
+
+function configuredFrequencyLabel(frequency: number | null): string {
+  return frequency === null ? "frequency unknown" : `${frequency / 1_000_000} MHz`;
 }
 
 function SourceBadge() {
@@ -93,6 +100,8 @@ function App() {
   const [liveReceiverSnapshot, setLiveReceiverSnapshot] = useState<ReceiverDescriptor | null>(null);
   const [liveJournalPersisted, setLiveJournalPersisted] = useState<boolean | null>(null);
   const [liveJournalError, setLiveJournalError] = useState<string | null>(null);
+  const [profile, setProfile] = useState<ExplorationProfileRequest>({ profileId: "wireless_433_fixed" });
+  const [livePlan, setLivePlan] = useState<ExplorationPlan | null>(null);
   const [journalSessions, setJournalSessions] = useState<JournalSession[]>([]);
   const [journalLoading, setJournalLoading] = useState(true);
   const [journalError, setJournalError] = useState<string | null>(null);
@@ -175,8 +184,9 @@ function App() {
     setLiveReceiverSnapshot(null);
     setLiveJournalPersisted(null);
     setLiveJournalError(null);
+    setLivePlan(null);
     try {
-      const runId = await startLiveExpedition(selectedReceiver, (event: LiveEvent) => {
+      const runId = await startLiveExpedition(selectedReceiver, profile, (event: LiveEvent) => {
         if (!isCurrentLiveEvent(event, liveRunRef.current)) return;
         if (event.event === "stage") {
           liveRunRef.current = liveRunRef.current ?? event.data.runId;
@@ -189,7 +199,8 @@ function App() {
           liveRunRef.current = event.data.runId;
           setLiveRunId(event.data.runId);
           setLiveDecoderVersion(event.data.decoderVersion);
-          setLiveReceiverSnapshot(event.data.receiver);
+           setLiveReceiverSnapshot(event.data.receiver);
+           setLivePlan(event.data.plan ?? null);
           setLiveStartedAt(Date.now());
           setLiveState("process_running");
         } else if (event.event === "observation") {
@@ -321,6 +332,9 @@ function App() {
              liveReceiverSnapshot={liveReceiverSnapshot}
              liveJournalPersisted={liveJournalPersisted}
              liveJournalError={liveJournalError}
+             profile={profile}
+             plan={livePlan}
+             onProfileChange={setProfile}
             onStartLive={startLive}
             onStopLive={stopLive}
           />
@@ -418,6 +432,9 @@ function Explore({
   liveReceiverSnapshot,
   liveJournalPersisted,
   liveJournalError,
+  profile,
+  plan,
+  onProfileChange,
   onStartLive,
   onStopLive,
 }: {
@@ -446,11 +463,14 @@ function Explore({
   liveReceiverSnapshot: ReceiverDescriptor | null;
   liveJournalPersisted: boolean | null;
   liveJournalError: string | null;
+  profile: ExplorationProfileRequest;
+  plan: ExplorationPlan | null;
+  onProfileChange: (profile: ExplorationProfileRequest) => void;
   onStartLive: () => void;
   onStopLive: () => void;
 }) {
   return (
-    <div className="page">
+    <div className="page explore-page">
       <div className="page-heading">
         <div>
           <p className="eyebrow">OFFLINE EXPEDITION / 01</p>
@@ -478,6 +498,7 @@ function Explore({
         </div>
       </div>
 
+      <div className="explore-workspace">
       <ReceiversPanel
         status={receiverStatus}
         scan={receiverScan}
@@ -499,11 +520,15 @@ function Explore({
         startupStartedAt={liveStartupStartedAt}
         decoderVersion={liveDecoderVersion}
         receiverSnapshot={liveReceiverSnapshot}
-        liveJournalPersisted={liveJournalPersisted}
-        liveJournalError={liveJournalError}
-        onStart={onStartLive}
+         liveJournalPersisted={liveJournalPersisted}
+         liveJournalError={liveJournalError}
+         profile={profile}
+         plan={plan}
+         onProfileChange={onProfileChange}
+         onStart={onStartLive}
         onStop={onStopLive}
       />
+      </div>
 
       <section className="source-grid" aria-label="Expedition sources">
         <article className="source-card sample-card">
@@ -610,6 +635,9 @@ function LivePanel({
   receiverSnapshot,
   liveJournalPersisted,
   liveJournalError,
+  profile,
+  plan,
+  onProfileChange,
   onStart,
   onStop,
 }: {
@@ -626,6 +654,9 @@ function LivePanel({
   receiverSnapshot: ReceiverDescriptor | null;
   liveJournalPersisted: boolean | null;
   liveJournalError: string | null;
+  profile: ExplorationProfileRequest;
+  plan: ExplorationPlan | null;
+  onProfileChange: (profile: ExplorationProfileRequest) => void;
   onStart: () => void;
   onStop: () => void;
 }) {
@@ -643,8 +674,13 @@ function LivePanel({
         <span className={`live-state live-state-${state}`}>{state.replaceAll("_", " ")}</span>
       </div>
       <div className="live-controls">
-        <div className="live-fact"><span>Configured center</span><strong>433.92 MHz</strong></div>
-        <div className="live-fact"><span>Maximum duration</span><strong>60 seconds</strong></div>
+         <label className="live-field"><span>Listening plan</span><select value={profile.profileId} onChange={(event) => onProfileChange({ ...profile, profileId: event.target.value as ExplorationProfileId })} disabled={active}><option value="wireless_433_fixed">433.92 MHz · fixed</option><option value="wireless_315_fixed">315 MHz · fixed</option><option value="wireless_315_433_hop">315 + 433.92 MHz · sequential hop</option></select><small className="field-help">Fixed listens on one configured frequency. Sequential hop visits one at a time.</small></label>
+        <label className="live-field"><span>Duration (1–60 s)</span><input type="number" min="1" max="60" value={profile.durationSeconds ?? 60} onChange={(event) => onProfileChange({ ...profile, durationSeconds: Number(event.target.value) })} disabled={active} /></label>
+         {profile.profileId === "wireless_315_433_hop" && <label className="live-field"><span>Dwell (1–600 s)</span><input type="number" min="1" max="600" value={profile.dwellSeconds ?? 10} onChange={(event) => onProfileChange({ ...profile, dwellSeconds: Number(event.target.value) })} disabled={active} /><small className="field-help">Listens to one frequency for approximately this long before moving. It cannot monitor both at once.</small></label>}
+         <label className="live-field"><span>Sample rate</span><select value={profile.sampleRateHz ?? "default"} onChange={(event) => onProfileChange({ ...profile, sampleRateHz: event.target.value === "default" ? undefined : Number(event.target.value) })} disabled={active}><option value="default">250 kHz · standard</option><option value="250000">250 kHz · explicit</option><option value="1024000">1.024 MHz · wide</option></select><small className="field-help">I/Q samples per second; approximately sets RF bandwidth. 250 kS/s is standard. 1.024 MS/s is wider, not inherently better. <code>-s 250000</code> is passed explicitly.</small></label>
+        <div className="live-fact"><span>Effective center</span><strong>{plan ? plan.frequenciesHz.map((frequency) => `${frequency / 1_000_000} MHz`).join(" → ") : "Validated at start"}</strong></div>
+        <div className="live-fact"><span>Effective duration</span><strong>{plan ? `${plan.durationSeconds} seconds` : `${profile.durationSeconds ?? 60} seconds requested`}</strong></div>
+         <div className="live-fact"><span>Effective sample rate</span><strong>{plan ? (plan.sampleRateHz === null ? "Not reported" : `${plan.sampleRateHz / 1000} kHz · explicit`) : "Validated at start"}</strong></div>
         <div className="live-fact"><span>Decoded observations</span><strong>{observations.length}</strong></div>
         <div className="live-fact"><span>Startup elapsed</span><strong>{startupDuration.toFixed(1)} s</strong></div>
         <div className="live-fact"><span>Listening elapsed</span><strong>{duration.toFixed(1)} s</strong></div>
@@ -652,6 +688,7 @@ function LivePanel({
       </div>
       {!receiver && <p className="live-guidance">Choose an observed receiver above. Start is blocked until a current scan selection exists.</p>}
       {receiver && <p className="live-guidance">Selected: {receiver.usb.serial} · {receiver.usb.product ?? receiver.name ?? "descriptor not reported"}. Revalidation happens immediately before each start.</p>}
+       <p className="live-guidance">{plan?.coverageNote ?? (profile.profileId === "wireless_315_433_hop" ? `Sequential hop: the other frequency is not watched during each dwell. With a ${profile.durationSeconds ?? 60}-second maximum and ${profile.dwellSeconds ?? 10}-second dwell, the second frequency may not be reached. Exact tune intervals are not measured by rtl_433 JSON.` : "Fixed listening: one configured frequency for this bounded run. Rust validates the effective plan before spawning rtl_433.")}</p>
       {runId && <div className="live-provenance">
         <p className="live-run">Run {runId} · source_kind <code>rtl_433_live</code> · Rust-owned SQLite journal</p>
         <div><span>Decoder</span><strong>{decoderVersion ?? "Not reported"}</strong></div>
@@ -665,7 +702,7 @@ function LivePanel({
       {(observations.length > 0 || issues.length > 0) && <div className="live-observation-list">
         {observations.map((observation) => <details className="live-observation" key={`${observation.runId}-${observation.lineNumber}`}>
           <summary><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>line {observation.lineNumber} · live RTL-433</span></summary>
-          <div className="live-observation-meta">Receipt {new Date(Number(observation.receiptTimestampMs)).toLocaleTimeString()} · configured 433.92 MHz{observation.reportedFrequency !== undefined && ` · reported frequency ${String(observation.reportedFrequency)}`}</div>
+           <div className="live-observation-meta">Receipt {new Date(Number(observation.receiptTimestampMs)).toLocaleTimeString()} · configured {observation.configuredFrequencyHz === null ? "schedule (per-event tune unknown)" : `${observation.configuredFrequencyHz / 1_000_000} MHz`}{observation.reportedFrequency !== undefined && ` · reported frequency ${String(observation.reportedFrequency)}`}</div>
           <pre>{observation.rawJson}</pre>
         </details>)}
         {issues.map((issue) => <div className="live-issue" key={issue}>{issue}</div>)}
@@ -927,7 +964,7 @@ function Collection({
   onSelectSynthetic: (observation: NormalizedObservation) => void;
 }) {
   return (
-    <div className="page">
+    <div className="page collection-page">
       <div className="page-heading">
         <div>
           <p className="eyebrow">CURATED FIELD NOTES</p>
@@ -973,7 +1010,7 @@ function Collection({
         />
       )}
       {sampleObservations.length > 0 && <section className="sample-gallery" aria-label="Synthetic sample gallery"><div className="section-heading"><div><p className="eyebrow">SYNTHETIC PREVIEW / IN MEMORY</p><h2>Sample Gallery <span className="heading-count">{sampleObservations.length}</span></h2></div><SourceBadge /></div><p className="sample-gallery-note">A read-only specimen preview from the loaded fixture. These records never enter the real Collection and cannot be promoted to saved discoveries.</p><div className="collection-grid">{sampleObservations.map((item) => <button className="discovery-card synthetic-card" key={item.line_number} onClick={() => onSelectSynthetic(item)}><div className="discovery-orbit"><span>FIXTURE LINE {String(item.line_number).padStart(2, "0")}</span><b>◌</b></div><SourceBadge /><div className="specimen-number">SYN-{String(item.line_number).padStart(3, "0")}</div><h2>{item.model ?? "Unlabeled fixture"}</h2><p>Sample-only specimen · no physical identity claim</p><div className="discovery-meta"><span>{Object.keys(item.raw).length} fixture fields</span><span>↗</span></div></button>)}</div></section>}
-      {detail && <section className="journal-sheet discovery-detail" aria-label="Discovery details"><div className="journal-header"><div className="journal-symbol">✦</div><div><RealDiscoveryBadge /><h2>{detail.discovery.title}</h2><p>Stable discovery ID · <code>{detail.discovery.discoveryId}</code> · {detail.discovery.evidenceLabel.replaceAll("_", " ")}</p></div></div>{detail.discovery.note && <div className="journal-note"><span>✎</span><p>{detail.discovery.note}</p></div>}<div className="stats-row"><Stat label="Linked evidence" value={detail.observations.length} /><Stat label="Source" value="rtl_433 / real" /><Stat label="Identity" value="Not inferred" /><Stat label="Stored" value="SQLite" /></div><div className="live-observation-list">{detail.observations.map((observation) => <details className="live-observation" key={observation.observationId}><summary><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>saved raw evidence · {observation.sessionId}</span></summary><div className="live-observation-meta">Source: {observation.sourceKind} · receipt {new Date(observation.receiptTimestampMs).toLocaleString()} · {observation.configuredFrequencyHz / 1_000_000} MHz</div><pre>{observation.rawJson}</pre></details>)}</div></section>}
+      {detail && <section className="journal-sheet discovery-detail" aria-label="Discovery details"><div className="journal-header"><div className="journal-symbol">✦</div><div><RealDiscoveryBadge /><h2>{detail.discovery.title}</h2><p>Stable discovery ID · <code>{detail.discovery.discoveryId}</code> · {detail.discovery.evidenceLabel.replaceAll("_", " ")}</p></div></div>{detail.discovery.note && <div className="journal-note"><span>✎</span><p>{detail.discovery.note}</p></div>}<div className="stats-row"><Stat label="Linked evidence" value={detail.observations.length} /><Stat label="Source" value="rtl_433 / real" /><Stat label="Identity" value="Not inferred" /><Stat label="Stored" value="SQLite" /></div><div className="live-observation-list">{detail.observations.map((observation) => <details className="live-observation" key={observation.observationId}><summary><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>saved raw evidence · {observation.sessionId}</span></summary><div className="live-observation-meta">Source: {observation.sourceKind} · receipt {new Date(observation.receiptTimestampMs).toLocaleString()} · configured {configuredFrequencyLabel(observation.configuredFrequencyHz)}</div><pre>{observation.rawJson}</pre></details>)}</div></section>}
     </div>
   );
 }
@@ -1004,7 +1041,7 @@ function Journal({
   const [selectedObservationIds, setSelectedObservationIds] = useState<string[]>([]);
   const selectedObservations = detail?.observations.filter((observation) => selectedObservationIds.includes(observation.observationId)) ?? [];
   return (
-    <div className="page">
+    <div className="page journal-page">
       <div className="page-heading">
         <div>
           <p className="eyebrow">EXPEDITION LOG</p>
@@ -1019,10 +1056,10 @@ function Journal({
         <div className="section-heading"><div><p className="eyebrow">REAL DECODER / RTL-433</p><h2>Saved expeditions <span className="heading-count">{sessions.length}</span></h2></div></div>
          {sessions.map((session) => <button className={`journal-session-card ${selectedRunId === session.runId ? "selected" : ""}`} key={session.runId} onClick={() => onOpenSession(session.runId)}>
            <div><strong>{journalOutcomeLabel(session.outcome)}</strong><span>{new Date(session.createdAtMs).toLocaleString()}</span></div>
-           <div><span>{session.receiverSnapshot.usb.product ?? session.receiverSnapshot.name ?? "Receiver descriptor not reported"}</span><span>{session.observationCount} decoded observation{session.observationCount === 1 ? "" : "s"}</span><span>{session.configuredFrequencyHz / 1_000_000} MHz</span></div><code>EXPEDITION ID · {session.runId}</code>
+             <div><span>{session.receiverSnapshot.usb.product ?? session.receiverSnapshot.name ?? "Receiver descriptor not reported"}</span><span>{session.observationCount} decoded observation{session.observationCount === 1 ? "" : "s"}</span><span>{session.effectivePlan?.frequenciesHz?.map((frequency) => `${frequency / 1_000_000} MHz`).join(" → ") ?? configuredFrequencyLabel(session.configuredFrequencyHz)}</span><span>{session.effectivePlan?.coverageKind?.replace("_", " ") ?? "fixed"}</span></div><code>EXPEDITION ID · {session.runId}</code>
          </button>)}
       </section> : <div className="journal-sheet"><div className="journal-note"><span>↳</span><p>No saved real expeditions yet. A real session is recorded even when the decoder produces zero valid JSON objects.</p></div></div>}
-       {detail && <section className="journal-sheet" aria-label="Saved expedition details"><div className="journal-header"><div><span className="source-badge"><span className="source-dot" />Real decoder / rtl_433</span><h2>Expedition {detail.session.runId}</h2><p>{journalOutcomeLabel(detail.session.outcome)} · {detail.observations.length} saved observations</p></div></div><div className="stats-row"><Stat label="Date" value={new Date(detail.session.createdAtMs).toLocaleDateString()} /><Stat label="Duration" value={detail.session.listeningDurationMs === null ? "Unknown" : `${(detail.session.listeningDurationMs / 1000).toFixed(1)} s`} /><Stat label="Decoder" value={`${detail.session.decoderName} ${detail.session.decoderVersion ?? "version unknown"}`} /><Stat label="Identity" value={detail.session.runId} /></div>{detail.observations.length > 0 ? <><div className="journal-selection-toolbar"><span>{selectedObservations.length} selected for one curated discovery</span><button className="secondary-button" disabled={!selectedObservations.length} onClick={() => onCreateDiscovery(selectedObservations)}>Curate selected evidence</button></div><div className="live-observation-list">{detail.observations.map((observation) => <details className="live-observation" key={observation.observationId}><summary><label className="observation-select"><input type="checkbox" checked={selectedObservationIds.includes(observation.observationId)} onChange={(event) => setSelectedObservationIds((current) => event.target.checked ? [...current, observation.observationId] : current.filter((id) => id !== observation.observationId))} onClick={(event) => event.stopPropagation()} />Select</label><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>line {observation.lineNumber} · saved real evidence</span></summary><div className="live-observation-meta">Receipt {new Date(observation.receiptTimestampMs).toLocaleString()} · configured {observation.configuredFrequencyHz / 1_000_000} MHz · source {observation.sourceKind}</div><pre>{observation.rawJson}</pre></details>)}</div></> : <div className="live-empty"><strong>Zero decoded observations</strong><span>This is a durable session outcome, not a discovery or a claim that a signal was present or absent.</span></div>}{detail.session.diagnostics.length > 0 && <details className="live-diagnostics" open><summary>Bounded diagnostics</summary>{detail.session.diagnostics.map((diagnostic, index) => <code key={`${diagnostic.recordedAtMs}-${index}`}>{diagnostic.source}: {diagnostic.message}</code>)}</details>}</section>}
+       {detail && <section className="journal-sheet" aria-label="Saved expedition details"><div className="journal-header"><div><span className="source-badge"><span className="source-dot" />Real decoder / rtl_433</span><h2>Expedition {detail.session.runId}</h2><p>{journalOutcomeLabel(detail.session.outcome)} · {detail.observations.length} saved observations</p></div></div><div className="stats-row"><Stat label="Date" value={new Date(detail.session.createdAtMs).toLocaleDateString()} /><Stat label="Duration" value={detail.session.listeningDurationMs === null ? "Unknown" : `${(detail.session.listeningDurationMs / 1000).toFixed(1)} s`} /><Stat label="Decoder" value={`${detail.session.decoderName} ${detail.session.decoderVersion ?? "version unknown"}`} /><Stat label="Identity" value={detail.session.runId} /></div>{detail.observations.length > 0 ? <><div className="journal-selection-toolbar"><span>{selectedObservations.length} selected for one curated discovery</span><button className="secondary-button" disabled={!selectedObservations.length} onClick={() => onCreateDiscovery(selectedObservations)}>Curate selected evidence</button></div><div className="live-observation-list">{detail.observations.map((observation) => <details className="live-observation" key={observation.observationId}><summary><label className="observation-select"><input type="checkbox" checked={selectedObservationIds.includes(observation.observationId)} onChange={(event) => setSelectedObservationIds((current) => event.target.checked ? [...current, observation.observationId] : current.filter((id) => id !== observation.observationId))} onClick={(event) => event.stopPropagation()} />Select</label><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>line {observation.lineNumber} · saved real evidence</span></summary><div className="live-observation-meta">Receipt {new Date(observation.receiptTimestampMs).toLocaleString()} · configured {configuredFrequencyLabel(observation.configuredFrequencyHz)} · source {observation.sourceKind}</div><pre>{observation.rawJson}</pre></details>)}</div></> : <div className="live-empty"><strong>Zero decoded observations</strong><span>This is a durable session outcome, not a discovery or a claim that a signal was present or absent.</span></div>}{detail.session.diagnostics.length > 0 && <details className="live-diagnostics" open><summary>Bounded diagnostics</summary>{detail.session.diagnostics.map((diagnostic, index) => <code key={`${diagnostic.recordedAtMs}-${index}`}>{diagnostic.source}: {diagnostic.message}</code>)}</details>}</section>}
       <section className="journal-sheet">
         <div className="journal-header">
           <div className="journal-symbol">◒</div>

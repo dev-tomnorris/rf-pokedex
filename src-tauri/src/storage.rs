@@ -1,4 +1,6 @@
-use crate::live_rtl433::{LiveObservation, MAX_DURATION_SECONDS};
+use crate::live_rtl433::{
+    ExplorationPlan, ExplorationProfileRequest, LiveObservation, MAX_DURATION_SECONDS,
+};
 use crate::receiver_discovery::ReceiverDescriptor;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -8,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -29,6 +31,16 @@ pub struct JournalSession {
     pub decoder_name: String,
     pub decoder_version: Option<String>,
     pub configured_frequency_hz: i64,
+    pub profile_id: String,
+    pub profile_version: i64,
+    pub configured_frequencies_hz: Vec<i64>,
+    pub hopping: bool,
+    pub dwell_seconds: Option<i64>,
+    pub sample_rate_hz: Option<i64>,
+    pub coverage_kind: String,
+    pub coverage_note: String,
+    pub requested_profile: serde_json::Value,
+    pub effective_plan: ExplorationPlan,
     pub max_duration_seconds: i64,
     pub listening_duration_ms: Option<i64>,
     pub receiver_snapshot: ReceiverDescriptor,
@@ -59,7 +71,7 @@ pub struct JournalObservation {
     pub decoder_timestamp: Option<serde_json::Value>,
     pub model: Option<String>,
     pub protocol: Option<serde_json::Value>,
-    pub configured_frequency_hz: i64,
+    pub configured_frequency_hz: Option<i64>,
     pub reported_frequency: Option<serde_json::Value>,
     pub reported_rssi: Option<serde_json::Value>,
     pub reported_snr: Option<serde_json::Value>,
@@ -131,11 +143,44 @@ impl JournalStore {
         receiver: &ReceiverDescriptor,
         created_at_ms: i64,
     ) -> Result<(), String> {
+        let plan = ExplorationPlan {
+            engine: "rtl_433".into(),
+            profile_id: "wireless_433_fixed".into(),
+            profile_version: 1,
+            frequencies_hz: vec![433_920_000],
+            hopping: false,
+            dwell_seconds: None,
+            duration_seconds: MAX_DURATION_SECONDS,
+            sample_rate_hz: None,
+            coverage_kind: "fixed".into(),
+            coverage_note: "One configured frequency is selected for the bounded run; decoder liveness does not establish RF reception.".into(),
+        };
+        self.create_session_with_plan(run_id, receiver, created_at_ms, &plan)
+    }
+
+    pub fn create_session_with_plan(
+        &self,
+        run_id: &str,
+        receiver: &ReceiverDescriptor,
+        created_at_ms: i64,
+        plan: &ExplorationPlan,
+    ) -> Result<(), String> {
         let receiver_json = serde_json::to_string(receiver)
             .map_err(|error| format!("could not encode receiver snapshot: {error}"))?;
+        let requested_profile = serde_json::to_string(&ExplorationProfileRequest {
+            profile_id: plan.profile_id.clone(),
+            duration_seconds: Some(plan.duration_seconds),
+            dwell_seconds: plan.dwell_seconds,
+            sample_rate_hz: plan.sample_rate_hz,
+        })
+        .map_err(|error| format!("could not encode requested profile: {error}"))?;
+        let effective_plan = serde_json::to_string(plan)
+            .map_err(|error| format!("could not encode effective plan: {error}"))?;
+        let frequencies_json = serde_json::to_string(&plan.frequencies_hz)
+            .map_err(|error| format!("could not encode configured frequencies: {error}"))?;
         self.with_connection(|connection| connection.execute(
-            "INSERT INTO sessions (run_id, source_kind, created_at_ms, decoder_name, configured_frequency_hz, max_duration_seconds, receiver_snapshot_json) VALUES (?1, 'rtl_433_live', ?2, 'rtl_433', ?3, ?4, ?5)",
-            params![run_id, created_at_ms, 433_920_000_i64, MAX_DURATION_SECONDS as i64, receiver_json],
+            "INSERT INTO sessions (run_id, source_kind, created_at_ms, decoder_name, configured_frequency_hz, max_duration_seconds, receiver_snapshot_json, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json) VALUES (?1, 'rtl_433_live', ?2, 'rtl_433', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![run_id, created_at_ms, plan.frequencies_hz[0] as i64, plan.duration_seconds as i64, receiver_json, plan.profile_id, plan.profile_version as i64, frequencies_json, plan.hopping as i64, plan.dwell_seconds.map(|value| value as i64), plan.sample_rate_hz.map(|value| value as i64), plan.coverage_kind, plan.coverage_note, requested_profile, effective_plan],
         ).map(|_| ()).map_err(db_error))
     }
 
@@ -160,7 +205,7 @@ impl JournalStore {
         let observation_id = format!("{}:{}", observation.run_id, observation.line_number);
         self.with_connection(|connection| connection.execute(
             "INSERT OR IGNORE INTO observations (observation_id, session_id, line_number, raw_json, fields_json, source_kind, receipt_timestamp_ms, decoder_timestamp_json, model, protocol_json, configured_frequency_hz, reported_frequency_json, reported_rssi_json, reported_snr_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![observation_id, observation.run_id, observation.line_number as i64, observation.raw_json, fields, observation.source_kind, observation.receipt_timestamp_ms as i64, json_text(&observation.decoder_timestamp)?, observation.model, json_text(&observation.protocol)?, observation.configured_frequency_hz as i64, json_text(&observation.reported_frequency)?, json_text(&observation.reported_rssi)?, json_text(&observation.reported_snr)?],
+            params![observation_id, observation.run_id, observation.line_number as i64, observation.raw_json, fields, observation.source_kind, observation.receipt_timestamp_ms as i64, json_text(&observation.decoder_timestamp)?, observation.model, json_text(&observation.protocol)?, observation.configured_frequency_hz.map(|value| value as i64), json_text(&observation.reported_frequency)?, json_text(&observation.reported_rssi)?, json_text(&observation.reported_snr)?],
         ).map(|_| ()).map_err(db_error))
     }
 
@@ -202,7 +247,7 @@ impl JournalStore {
 
     pub fn list_sessions(&self) -> Result<Vec<JournalSession>, String> {
         self.with_connection(|connection| {
-            let mut statement = connection.prepare("SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, outcome, exit_code, observation_count FROM sessions ORDER BY created_at_ms DESC").map_err(db_error)?;
+            let mut statement = connection.prepare("SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, outcome, exit_code, observation_count, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json FROM sessions ORDER BY created_at_ms DESC").map_err(db_error)?;
             let rows = statement.query_map([], session_from_row).map_err(db_error)?;
             rows.map(|row| row.map_err(db_error).and_then(|session| self.attach_diagnostics(connection, session))).collect()
         })
@@ -210,7 +255,7 @@ impl JournalStore {
 
     pub fn get_session(&self, run_id: &str) -> Result<Option<JournalSessionDetail>, String> {
         self.with_connection(|connection| {
-            let session = connection.query_row("SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, outcome, exit_code, observation_count FROM sessions WHERE run_id = ?1", params![run_id], session_from_row).optional().map_err(db_error)?;
+            let session = connection.query_row("SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, outcome, exit_code, observation_count, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json FROM sessions WHERE run_id = ?1", params![run_id], session_from_row).optional().map_err(db_error)?;
             let Some(session) = session else { return Ok(None); };
             let session = self.attach_diagnostics(connection, session)?;
             let mut statement = connection.prepare("SELECT observation_id, session_id, line_number, raw_json, fields_json, source_kind, receipt_timestamp_ms, decoder_timestamp_json, model, protocol_json, configured_frequency_hz, reported_frequency_json, reported_rssi_json, reported_snr_json FROM observations WHERE session_id = ?1 ORDER BY line_number").map_err(db_error)?;
@@ -443,6 +488,90 @@ fn migrate(connection: &Connection) -> Result<(), String> {
         transaction.execute_batch("CREATE TABLE discoveries (discovery_id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 120), note TEXT, evidence_label TEXT NOT NULL CHECK (evidence_label IN ('unidentified','candidate','user_labeled')), created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE TABLE discovery_observation_links (discovery_id TEXT NOT NULL REFERENCES discoveries(discovery_id) ON DELETE CASCADE, observation_id TEXT NOT NULL REFERENCES observations(observation_id) ON DELETE CASCADE, evidence_label TEXT NOT NULL CHECK (evidence_label IN ('unidentified','candidate','user_labeled')), PRIMARY KEY (discovery_id, observation_id)); CREATE INDEX discoveries_recent ON discoveries(updated_at_ms DESC); CREATE INDEX discovery_links_observation ON discovery_observation_links(observation_id); PRAGMA user_version = 2;").map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
     }
+    if version < 3 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        let columns = [
+            (
+                "profile_id",
+                "ALTER TABLE sessions ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'wireless_433_fixed'",
+            ),
+            (
+                "profile_version",
+                "ALTER TABLE sessions ADD COLUMN profile_version INTEGER NOT NULL DEFAULT 1",
+            ),
+            (
+                "configured_frequencies_json",
+                "ALTER TABLE sessions ADD COLUMN configured_frequencies_json TEXT NOT NULL DEFAULT '[433920000]'",
+            ),
+            (
+                "hopping",
+                "ALTER TABLE sessions ADD COLUMN hopping INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "dwell_seconds",
+                "ALTER TABLE sessions ADD COLUMN dwell_seconds INTEGER",
+            ),
+            (
+                "sample_rate_hz",
+                "ALTER TABLE sessions ADD COLUMN sample_rate_hz INTEGER",
+            ),
+            (
+                "coverage_kind",
+                "ALTER TABLE sessions ADD COLUMN coverage_kind TEXT NOT NULL DEFAULT 'fixed'",
+            ),
+            (
+                "coverage_note",
+                "ALTER TABLE sessions ADD COLUMN coverage_note TEXT NOT NULL DEFAULT 'Historical session: configured frequency was 433.92 MHz; exact tune intervals were not measured.'",
+            ),
+            (
+                "requested_profile_json",
+                "ALTER TABLE sessions ADD COLUMN requested_profile_json TEXT NOT NULL DEFAULT '{\"profileId\":\"wireless_433_fixed\",\"durationSeconds\":60}'",
+            ),
+            (
+                "effective_plan_json",
+                "ALTER TABLE sessions ADD COLUMN effective_plan_json TEXT NOT NULL DEFAULT '{\"engine\":\"rtl_433\",\"profileId\":\"wireless_433_fixed\",\"profileVersion\":1,\"frequenciesHz\":[433920000],\"hopping\":false,\"dwellSeconds\":null,\"durationSeconds\":60,\"sampleRateHz\":null,\"coverageKind\":\"fixed\",\"coverageNote\":\"Historical session: configured frequency was 433.92 MHz; exact tune intervals were not measured.\"}'",
+            ),
+        ];
+        for (column, statement) in columns {
+            let exists: i64 = transaction
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = ?1",
+                    params![column],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
+            if exists == 0 {
+                transaction.execute(statement, []).map_err(db_error)?;
+            }
+        }
+        transaction
+            .execute_batch("PRAGMA user_version = 3;")
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    if version < 4 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        transaction
+            .execute_batch(
+                "DROP INDEX IF EXISTS observations_session;
+                 DROP INDEX IF EXISTS discovery_links_observation;
+                 ALTER TABLE observations RENAME TO observations_v3;
+                 ALTER TABLE discovery_observation_links RENAME TO discovery_observation_links_v3;
+                 CREATE TABLE observations (observation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, line_number INTEGER NOT NULL, raw_json TEXT NOT NULL, fields_json TEXT NOT NULL, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), receipt_timestamp_ms INTEGER NOT NULL, decoder_timestamp_json TEXT, model TEXT, protocol_json TEXT, configured_frequency_hz INTEGER, reported_frequency_json TEXT, reported_rssi_json TEXT, reported_snr_json TEXT, UNIQUE(session_id, line_number));
+                 CREATE TABLE discovery_observation_links (discovery_id TEXT NOT NULL REFERENCES discoveries(discovery_id) ON DELETE CASCADE, observation_id TEXT NOT NULL REFERENCES observations(observation_id) ON DELETE CASCADE, evidence_label TEXT NOT NULL CHECK (evidence_label IN ('unidentified','candidate','user_labeled')), PRIMARY KEY (discovery_id, observation_id));
+                 INSERT INTO observations (observation_id, session_id, line_number, raw_json, fields_json, source_kind, receipt_timestamp_ms, decoder_timestamp_json, model, protocol_json, configured_frequency_hz, reported_frequency_json, reported_rssi_json, reported_snr_json)
+                   SELECT observation_id, session_id, line_number, raw_json, fields_json, source_kind, receipt_timestamp_ms, decoder_timestamp_json, model, protocol_json, NULLIF(configured_frequency_hz, 0), reported_frequency_json, reported_rssi_json, reported_snr_json FROM observations_v3;
+                 INSERT INTO discovery_observation_links (discovery_id, observation_id, evidence_label)
+                   SELECT discovery_id, observation_id, evidence_label FROM discovery_observation_links_v3;
+                 DROP TABLE discovery_observation_links_v3;
+                 DROP TABLE observations_v3;
+                 CREATE INDEX observations_session ON observations(session_id, line_number);
+                 CREATE INDEX discovery_links_observation ON discovery_observation_links(observation_id);
+                 PRAGMA user_version = 4;",
+            )
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
     Ok(())
 }
 
@@ -452,6 +581,9 @@ fn recover_incomplete(connection: &Connection) -> Result<(), String> {
 
 fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalSession> {
     let receiver_json: String = row.get(10)?;
+    let frequencies_json: String = row.get(16)?;
+    let requested_profile_json: String = row.get(22)?;
+    let effective_plan_json: String = row.get(23)?;
     Ok(JournalSession {
         run_id: row.get(0)?,
         source_kind: row.get(1)?,
@@ -461,6 +593,34 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalSession>
         decoder_name: row.get(5)?,
         decoder_version: row.get(6)?,
         configured_frequency_hz: row.get(7)?,
+        profile_id: row.get(14)?,
+        profile_version: row.get(15)?,
+        configured_frequencies_hz: serde_json::from_str(&frequencies_json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                16,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        hopping: row.get::<_, i64>(17)? != 0,
+        dwell_seconds: row.get(18)?,
+        sample_rate_hz: row.get(19)?,
+        coverage_kind: row.get(20)?,
+        coverage_note: row.get(21)?,
+        requested_profile: serde_json::from_str(&requested_profile_json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                22,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        effective_plan: serde_json::from_str(&effective_plan_json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                23,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
         max_duration_seconds: row.get(8)?,
         listening_duration_ms: row.get(9)?,
         receiver_snapshot: serde_json::from_str(&receiver_json).map_err(|error| {
@@ -796,6 +956,156 @@ mod tests {
             1
         );
         assert!(reopened.list_discoveries().unwrap().is_empty());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn v3_migration_converts_unknown_frequency_without_losing_links() {
+        let path = temp_path("v3-frequency-migration");
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE sessions (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, outcome TEXT, exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0, profile_id TEXT NOT NULL, profile_version INTEGER NOT NULL, configured_frequencies_json TEXT NOT NULL, hopping INTEGER NOT NULL, dwell_seconds INTEGER, sample_rate_hz INTEGER, coverage_kind TEXT NOT NULL, coverage_note TEXT NOT NULL, requested_profile_json TEXT NOT NULL, effective_plan_json TEXT NOT NULL);
+                 CREATE TABLE observations (observation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, line_number INTEGER NOT NULL, raw_json TEXT NOT NULL, fields_json TEXT NOT NULL, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), receipt_timestamp_ms INTEGER NOT NULL, decoder_timestamp_json TEXT, model TEXT, protocol_json TEXT, configured_frequency_hz INTEGER NOT NULL, reported_frequency_json TEXT, reported_rssi_json TEXT, reported_snr_json TEXT, UNIQUE(session_id, line_number));
+                 CREATE TABLE discoveries (discovery_id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT, evidence_label TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
+                 CREATE TABLE discovery_observation_links (discovery_id TEXT NOT NULL REFERENCES discoveries(discovery_id) ON DELETE CASCADE, observation_id TEXT NOT NULL REFERENCES observations(observation_id) ON DELETE CASCADE, evidence_label TEXT NOT NULL, PRIMARY KEY (discovery_id, observation_id));
+                 CREATE TABLE session_diagnostics (diagnostic_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, source TEXT NOT NULL, message TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL);
+                 CREATE INDEX observations_session ON observations(session_id, line_number);
+                 CREATE INDEX discovery_links_observation ON discovery_observation_links(observation_id);",
+            )
+            .unwrap();
+        let receiver_json = serde_json::to_string(&receiver()).unwrap();
+        connection
+            .execute(
+                "INSERT INTO sessions (run_id, source_kind, created_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, receiver_snapshot_json, outcome, observation_count, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json) VALUES ('run-v3', 'rtl_433_live', 10, 'rtl_433', '25.12', 315000000, 60, ?1, 'ended', 1, 'wireless_315_433_hop', 1, '[315000000,433920000]', 1, 10, 250000, 'sequential_hop', 'one frequency at a time', '{\"profileId\":\"wireless_315_433_hop\"}', '{\"engine\":\"rtl_433\",\"profileId\":\"wireless_315_433_hop\",\"profileVersion\":1,\"frequenciesHz\":[315000000,433920000],\"hopping\":true,\"dwellSeconds\":10,\"durationSeconds\":60,\"sampleRateHz\":250000,\"coverageKind\":\"sequential_hop\",\"coverageNote\":\"one frequency at a time\"}')",
+                params![receiver_json],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO observations (observation_id, session_id, line_number, raw_json, fields_json, source_kind, receipt_timestamp_ms, model, configured_frequency_hz) VALUES ('run-v3:1', 'run-v3', 1, '{\"model\":\"legacy\"}', '{\"model\":\"legacy\"}', 'rtl_433_live', 11, 'legacy', 0)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO discoveries (discovery_id, title, evidence_label, created_at_ms, updated_at_ms) VALUES ('discovery-v3', 'Legacy evidence', 'candidate', 10, 10)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO discovery_observation_links (discovery_id, observation_id, evidence_label) VALUES ('discovery-v3', 'run-v3:1', 'candidate')",
+                [],
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 3).unwrap();
+        drop(connection);
+
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let session = reopened.get_session("run-v3").unwrap().unwrap();
+        assert_eq!(session.observations[0].configured_frequency_hz, None);
+        assert_eq!(
+            reopened
+                .get_discovery("discovery-v3")
+                .unwrap()
+                .unwrap()
+                .observations
+                .len(),
+            1
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn exploration_plan_round_trips_without_polluting_real_observations() {
+        let path = temp_path("profile-plan");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let plan = ExplorationPlan {
+            engine: "rtl_433".into(),
+            profile_id: "wireless_315_433_hop".into(),
+            profile_version: 1,
+            frequencies_hz: vec![315_000_000, 433_920_000],
+            hopping: true,
+            dwell_seconds: Some(7),
+            duration_seconds: 30,
+            sample_rate_hz: Some(250_000),
+            coverage_kind: "sequential_hop".into(),
+            coverage_note: "one frequency at a time".into(),
+        };
+        store
+            .create_session_with_plan("run-hop", &receiver(), 10, &plan)
+            .unwrap();
+        store
+            .finish_session("run-hop", "ended", Some(0), 20, &[])
+            .unwrap();
+        let detail = JournalStore::open_for_test(path.clone())
+            .unwrap()
+            .get_session("run-hop")
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.session.profile_id, "wireless_315_433_hop");
+        assert_eq!(
+            detail.session.configured_frequencies_hz,
+            vec![315_000_000, 433_920_000]
+        );
+        assert!(detail.session.hopping);
+        assert_eq!(detail.session.effective_plan.dwell_seconds, Some(7));
+        assert!(detail.observations.is_empty());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn observation_frequency_preserves_known_and_unknown_values_and_links() {
+        let path = temp_path("observation-frequency");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let plan = ExplorationPlan {
+            engine: "rtl_433".into(),
+            profile_id: "wireless_315_433_hop".into(),
+            profile_version: 1,
+            frequencies_hz: vec![315_000_000, 433_920_000],
+            hopping: true,
+            dwell_seconds: Some(10),
+            duration_seconds: 60,
+            sample_rate_hz: Some(250_000),
+            coverage_kind: "sequential_hop".into(),
+            coverage_note: "one frequency at a time".into(),
+        };
+        store
+            .create_session_with_plan("run-frequency", &receiver(), 10, &plan)
+            .unwrap();
+        let mut known = parse_json_line("run-frequency", 1, r#"{"model":"known"}"#).unwrap();
+        known.configured_frequency_hz = Some(315_000_000);
+        let mut unknown = parse_json_line("run-frequency", 2, r#"{"model":"unknown"}"#).unwrap();
+        unknown.configured_frequency_hz = None;
+        store.record_observation(&known).unwrap();
+        store.record_observation(&unknown).unwrap();
+        let ids = vec!["run-frequency:1".into(), "run-frequency:2".into()];
+        let discovery_id = store
+            .create_discovery("Hopping evidence", None, "candidate", &ids, 20)
+            .unwrap();
+        drop(store);
+
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let detail = reopened.get_session("run-frequency").unwrap().unwrap();
+        assert_eq!(
+            detail.observations[0].configured_frequency_hz,
+            Some(315_000_000)
+        );
+        assert_eq!(detail.observations[1].configured_frequency_hz, None);
+        assert_eq!(
+            detail.session.configured_frequencies_hz,
+            vec![315_000_000, 433_920_000]
+        );
+        assert_eq!(
+            reopened
+                .get_discovery(&discovery_id)
+                .unwrap()
+                .unwrap()
+                .observations
+                .len(),
+            2
+        );
         let _ = fs::remove_file(path);
     }
 }

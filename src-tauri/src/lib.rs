@@ -34,6 +34,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             receiver_discovery::list_rtl_sdr_receivers,
             live_rtl433::start_live_expedition,
+            live_rtl433::preview_exploration_plan,
             live_rtl433::stop_live_expedition,
             storage::list_journal_sessions,
             storage::get_journal_session,

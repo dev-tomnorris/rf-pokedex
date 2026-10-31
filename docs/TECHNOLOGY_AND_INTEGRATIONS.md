@@ -16,6 +16,22 @@ Think of the SDR dongle as a **camera for a small slice of radio spectrum**. Sof
 | **Spectrum Laboratory** | Inspect actual I/Q and derived measured data using reproducible DSP | FFT, waterfall, burst timing, bandwidth, feature extraction, ML experiment | RF Pokédex's **investigation layer**, starting offline to avoid rewriting a full SDR++ |
 | **Local ML/LLM** | Suggest patterns or explain grounded results | Clustering, anomaly detection, classification, reception modeling, field guide | Later *evidence-linked* analysis, not the source of raw truth |
 
+### Task 005 Wireless Sensor profiles
+
+The implemented `rtl_433` lane exposes three backend-validated plans: fixed 433.92 MHz, fixed 315 MHz, and sequential hopping between 315 MHz and 433.92 MHz. Supported advanced settings are bounded duration, hop dwell, and sample rate. The Rust plan owns the effective CLI configuration and persists the configured frequency schedule, receiver snapshot, engine/version, duration, dwell, sample rate, and coverage limitation in Journal.
+
+Sequential hopping is not simultaneous observation: while the receiver dwells on one frequency, the other is not watched. `rtl_433` JSON does not provide exact tune timestamps in this integration, so configured schedules are not presented as measured time-on-frequency or continuous coverage. A process that starts or produces no JSON is not evidence of RF reception.
+
+## NOAA-first near-term integration decision (Task 006)
+
+After the running Task 005 Wireless Sensor profile work is independently reviewed, prioritize **audible NOAA NFM reception inside RF Pokédex** before the offline Laboratory. The previously heard 162.450 MHz broadcast provides a realistic receiver/antenna validation target, but audio under RF Pokédex control has **not** yet been established.
+
+- SDR++ proves the hardware and external workflow can receive the station; **it is not automatically our NFM/audio backend**. Do not assume its RigCTL control yields an audio stream or that GUI automation is an appropriate dependency.
+- Task 006 must **verify the installed local SDR/NFM demodulator and audio output path** before choosing how to supervise it from Tauri/Rust. A small feasibility slice is acceptable if necessary; do not silently add an untested audio library or process chain.
+- Receiver ownership must remain exclusive across `rtl_433`, SDR++, and whichever audio backend is selected. Capturing speech is not a sensor JSON decode. Store actual operating settings and session outcomes without fabricating measurements, decoded alerts or an I/Q recording.
+- First acceptance: **hear real audio at the known channel, through an RF Pokédex-controlled session, with functioning Stop and persisted Journal history.** Scanning all seven channels, saving audio, SAME alert decoding and richer telemetry are optional follow-up capabilities, not reasons to delay the first usable listening experience.
+- **Task 007**, after NOAA, introduces offline I/Q and numerical FFT/waterfall tests. The long-term receiver/data boundary remains unchanged.
+
 ## SDR++ is not the same as SatDump
 
 - **SDR++ works broadly with live radio**. You can tune to FM broadcast or weather-radio frequencies, select a compatible demodulation mode, see a spectrum/waterfall and listen. It has mature live-tuning UX, several hardware modules, an optional I/Q exporter, recorder and RigCTL components. Do not assume an exposed, stable general-purpose streaming API for integration. The installed build and enabled modules must be checked.

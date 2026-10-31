@@ -1,6 +1,28 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ReceiverDescriptor } from "./receiverDiscovery";
 
+export type ExplorationProfileId = "wireless_433_fixed" | "wireless_315_fixed" | "wireless_315_433_hop";
+
+export interface ExplorationProfileRequest {
+  profileId: ExplorationProfileId;
+  durationSeconds?: number;
+  dwellSeconds?: number;
+  sampleRateHz?: number;
+}
+
+export interface ExplorationPlan {
+  engine: "rtl_433";
+  profileId: ExplorationProfileId;
+  profileVersion: number;
+  frequenciesHz: number[];
+  hopping: boolean;
+  dwellSeconds: number | null;
+  durationSeconds: number;
+  sampleRateHz: number | null;
+  coverageKind: "fixed" | "sequential_hop";
+  coverageNote: string;
+}
+
 export interface LiveObservation {
   runId: string;
   sourceKind: "rtl_433_live";
@@ -11,7 +33,7 @@ export interface LiveObservation {
   decoderTimestamp: unknown;
   model: string | null;
   protocol: unknown;
-  configuredFrequencyHz: number;
+  configuredFrequencyHz: number | null;
   reportedFrequency: unknown;
   reportedRssi: unknown;
   reportedSnr: unknown;
@@ -19,7 +41,7 @@ export interface LiveObservation {
 
 export type LiveEvent =
   | { event: "stage"; data: { runId: string; stage: string; elapsedMs: number; message: string } }
-  | { event: "started"; data: { runId: string; decoderVersion: string; receiver: ReceiverDescriptor; configuredFrequencyHz: number; maxDurationSeconds: number } }
+  | { event: "started"; data: { runId: string; decoderVersion: string; receiver: ReceiverDescriptor; configuredFrequencyHz: number; maxDurationSeconds: number; plan: ExplorationPlan } }
   | { event: "observation"; data: LiveObservation }
   | { event: "diagnostic"; data: { runId: string; stream: string; message: string } }
   | { event: "issue"; data: { runId: string; lineNumber: number; message: string; rawLine: string } }
@@ -53,14 +75,18 @@ export function calculateLiveDurations(
   };
 }
 
-export async function startLiveExpedition(receiver: ReceiverDescriptor, onEvent: (event: LiveEvent) => void) {
+export async function startLiveExpedition(receiver: ReceiverDescriptor, profile: ExplorationProfileRequest, onEvent: (event: LiveEvent) => void) {
   const channel = new Channel<LiveEvent>();
   channel.onmessage = (message) => {
     const event = parseLiveEvent(message);
     if (event) onEvent(event);
     else console.error("Rejected malformed rtl_433 lifecycle event", message);
   };
-  return invoke<string>("start_live_expedition", { request: { receiver }, channel });
+  return invoke<string>("start_live_expedition", { request: { receiver, profile }, channel });
+}
+
+export function previewExplorationPlan(receiver: ReceiverDescriptor, profile: ExplorationProfileRequest): Promise<ExplorationPlan> {
+  return invoke("preview_exploration_plan", { request: { receiver, profile } });
 }
 
 export function stopLiveExpedition(): Promise<void> {

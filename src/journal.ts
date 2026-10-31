@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ReceiverDescriptor } from "./receiverDiscovery";
+import type { ExplorationPlan, ExplorationProfileId, ExplorationProfileRequest } from "./liveExpedition";
 
 export interface JournalDiagnostic {
   source: string;
@@ -15,7 +16,17 @@ export interface JournalSession {
   endedAtMs: number | null;
   decoderName: string;
   decoderVersion: string | null;
-  configuredFrequencyHz: number;
+  configuredFrequencyHz: number | null;
+  profileId: ExplorationProfileId;
+  profileVersion: number;
+  configuredFrequenciesHz: number[];
+  hopping: boolean;
+  dwellSeconds: number | null;
+  sampleRateHz: number | null;
+  coverageKind: "fixed" | "sequential_hop";
+  coverageNote: string;
+  requestedProfile: ExplorationProfileRequest;
+  effectivePlan: ExplorationPlan;
   maxDurationSeconds: number;
   listeningDurationMs: number | null;
   receiverSnapshot: ReceiverDescriptor;

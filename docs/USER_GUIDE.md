@@ -1,6 +1,6 @@
 # RF Pokédex — User Guide and Intended Experience
 
-**Version:** Product UX baseline, 2026-10-31. This guide describes **both the currently working P1 application** and the **approved future workflow**, clearly labeled.
+**Version:** Product UX baseline, 2026-10-31; NOAA-first near-term roadmap revision. This guide describes **both the currently working P1 application** and the **approved future workflow**, clearly labeled.
 
 ## What RF Pokédex is for
 
@@ -20,13 +20,13 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 ## What you can do today (P1 complete)
 
-**Explore:** scan and select the Nooelec receiver; start/stop the supervised **433.92 MHz** `rtl_433` experiment; see lifecycle, diagnostic evidence and live decodes if a supported transmitter is heard. The current default run is 60 seconds. The receiver has been hardware-tested; a successful physical sensor decode has not yet been observed.
+**Explore:** scan and select the Nooelec receiver; choose a validated **433.92 MHz**, **315 MHz**, or sequential **315 + 433.92 MHz** Wireless Sensor plan; adjust bounded duration, hop dwell and sample rate; then start/stop the supervised `rtl_433` experiment. The backend reports the effective plan, lifecycle, diagnostic evidence and live decodes if a supported transmitter is heard. The current default run is 60 seconds. The receiver has been hardware-tested; a successful physical sensor decode has not yet been observed.
 
 **Journal:** review real saved expeditions—even manually stopped or zero-decoding attempts—with receiver and decoder metadata and diagnostics. Entries survive a restart. Zero decodes do not create a discovery.
 
 **Collection:** curate a specimen only from an actually saved, real decoder observation. The real Collection can be empty. Explicitly synthetic sample expedition data appear in a **separate read-only Sample Gallery**; they cannot be promoted into a real discovery.
 
-**Not yet available:** profile selection, automatic band survey, manual voice reception, NOAA/FM audio, SatDump orchestration, real FFT/waterfall, I/Q analysis, ML or AI guide.
+**Not yet available:** automatic band survey, manual voice reception, NOAA/FM audio, SatDump orchestration, real FFT/waterfall, I/Q analysis, ML or AI guide.
 
 ## Example future expeditions
 
@@ -34,16 +34,25 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 1. Select **Wireless Sensors** and a detected receiver.
 2. Pick **433.92 MHz**, **315 MHz**, or a supported sequential hopping preset; see actual dwell/coverage rather than a vague “scan everything.”
-3. Inspect the generated `rtl_433` settings. Advanced users may set a validated duration and supported gain/sample-rate controls.
+3. Inspect the generated `rtl_433` settings. Advanced users may set a validated duration, hop dwell where applicable, and supported sample-rate control.
 4. Start and observe supported decoded messages. Review raw JSON and any diagnostic failures.
 5. Journal saves the exact profile/settings and outcome. A real saved observation can be curated into Collection. Silence remains a valid record.
 
-### B. NOAA Weather Radio (planned, separate NFM engine)
+### B. NOAA Weather Radio (next real-use milestone: Task 006)
 
-1. Select **Weather Radio**. Suggested seven NOAA channels: 162.400, .425, .450, .475, .500, .525 and .550 MHz.
-2. Check channels using a receiver capable of appropriate narrowband-FM demodulation, then stay on a station and listen.
-3. Capture audio or supported alert data later, with clear source evidence. **Do not feed weather voice to `rtl_433` and expect it to decode.**
-4. Local prior experiments have received 162.450 MHz; that is a useful future hardware validation target, not a claim that RF Pokédex supports NFM yet.
+**First-session goal:** Hear a real broadcast **inside RF Pokédex**, not just see an active decoder process. This will be our first intentionally prioritized audible expedition after Task 005. Task 005 remains a Wireless Sensor-only implementation; NOAA is not available yet.
+
+1. Select **Weather Radio** and the available XTR RTL-SDR receiver. First milestone defaults to the previously heard **162.450 MHz** local broadcast, with transparent frequency and NFM mode settings.
+2. Press **Listen**. RF Pokédex starts a verified, bounded NFM demodulation/audio path and sends real received audio to an explicitly selected or documented playback path. Show listening/starting/error/stop status accurately; voice audio is **not** `rtl_433` sensor JSON.
+3. Adjust only the supported controls, inspect settings and diagnostics, and stop/release the receiver. If SDR++ or another program owns it, release it first.
+4. Inspect the Journal record: receiver, exact frequency, demodulation mode, backend/tool version when known, elapsed time and meaningful outcome. A voice reception does not automatically create a curated Wireless Sensor discovery.
+5. **Later enhancement, not the first gate:** select/check the seven standard NOAA channels (162.400, .425, .450, .475, .500, .525 and .550 MHz), optional bounded audio recording and potential SAME-alert decoding. Do not claim all channels were monitored continuously.
+
+**Important:** Prior external SDR++ reception of 162.450 MHz makes this a practical hardware test target, **not a guarantee of reception on every attempt**. Successful NOAA reception in RF Pokédex has not happened yet; the backend and audio plumbing must be verified first.
+
+### Spectrum Laboratory follows NOAA (Task 007)
+
+Once we have a real listening experience, the next dedicated task is **offline I/Q investigation**: import a documented sample file, inspect a *measured* FFT/waterfall, replay signal analysis and preserve evidence suitable for future ML. Laboratory is distinct from receiving/playing NOAA audio and won't claim to measure live RF without actual I/Q input.
 
 ### C. Satellite pass (planned Orbital/SatDump)
 
@@ -77,7 +86,7 @@ See the full [RF Glossary](RF_GLOSSARY.md) and [ML/AI Research Plan](ML_AI_RESEA
 
 ## Technical transparency and controls
 
-A guided experience must expose **Advanced Details** for selected receiver identity, source/engine version, effective commands/settings (with secrets excluded), sample format, bandwidth, actual tune/dwell timeline, elapsed run, diagnostics, raw evidence, data lineage and relevant limitations. Unsupported controls are visibly unavailable, not made to look functional.
+A guided experience must expose **Advanced Details** for selected receiver identity, source/engine version, effective commands/settings (with secrets excluded), sample rate, configured frequency schedule, dwell where applicable, the distinction between configured schedule and measured time-on-frequency, elapsed run, diagnostics, raw evidence, data lineage and relevant limitations. Unsupported controls are visibly unavailable, not made to look functional.
 
 No acquisition when another process holds a receiver; no claims of continuously watching frequencies while hopping; no automatic device identity from a protocol `model`; no fabricated quality scores. Work offline without the DGX whenever possible.
 

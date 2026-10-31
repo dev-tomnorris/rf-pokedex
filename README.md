@@ -53,10 +53,10 @@ The reference development environment has used Node.js 26.12.1, npm 11.20.0, Rus
 ### Implemented behavior and boundaries
 
 - **Explore:** explicit read-only `librtlsdr` device enumeration and session-only receiver selection; safe serial revalidation before decoder start. No arbitrary USB-index fallback for acquisition.
-- **Live sensor session:** supervised `rtl_433` 25.12 on a fixed 433.92 MHz / 60-second preset, JSON observation ingestion, lifecycle and cleanup diagnostics, and explicit provenance. Decoder-process liveness alone does not establish sample reception or a decoded device.
+- **Live sensor session:** supervised `rtl_433` 25.12 with validated 433.92 MHz, 315 MHz, and sequential 315/433.92 MHz Wireless Sensor profiles, bounded duration/dwell/sample-rate controls, JSON observation ingestion, lifecycle and cleanup diagnostics, and explicit provenance. Decoder-process liveness alone does not establish sample reception or a decoded device.
 - **Local storage:** Rust-managed SQLite database in Tauri app-local data. Completed, manually stopped, failed and interrupted real sessions can be distinguished. Real observations are retained with raw evidence and can be curated by the user.
 - **Synthetic demo:** offline fixture parsing with validation issues, sample expedition and read-only Sample Gallery. Synthetic data never enters the real Collection.
-- **Not yet implemented:** profile/frequency selection beyond the preset; general frequency surveying; native I/Q capture; measured waterfall/FFT; NOAA/FM audio; SatDump orchestration/import; radiosondes; ML; local LLM; cloud accounts.
+- **Not yet implemented:** general frequency surveying; native I/Q capture; measured waterfall/FFT; NOAA/FM audio; SatDump orchestration/import; radiosondes; ML; local LLM; cloud accounts.
 
 ### Safety and honest evidence
 
@@ -72,9 +72,15 @@ This is a passive-reception project, local-first by default. Never label synthet
 
 OpenCode work remains **task-scoped and human-reviewed**: inspect installed software/docs, implement one milestone, run tests and hardware tests separately, report results and limitations, and stop without autonomous commit/push.
 
-## Next milestone
+## Near-term sequence — first audible field win
 
-**Task 005 — Exploration Profiles:** add safe Wireless Sensor profiles (433.92 and 315 MHz), a documented manual/advanced preset within the `rtl_433` engine's scope, explicit coverage/dwell settings for any sequential hopping, and persistent metadata for what was actually monitored. This task must **not** implement NOAA/FM decoding, SatDump, or generic SDR++ emulation. See [Task 005 specification](tasks/TASK_005_EXPLORATION_PROFILES.md).
+1. **Task 005 — Exploration Profiles (implemented, pending independent review):** safe 433.92/315 MHz Wireless Sensor presets, honest hopping/dwell, bounded advanced settings, and effective settings in the Journal. **Its existing scope and specification remain unchanged.** [Task 005 specification](tasks/TASK_005_EXPLORATION_PROFILES.md).
+2. **Task 006 — NOAA Weather Radio (next after 005 review/commit):** use the already externally received **162.450 MHz** broadcast as our first *audible* RF Pokédex expedition. Select the XTR receiver, tune using a validated NFM/audio backend, listen to real audio, stop safely, and save truthful Journal settings/outcome. This is **planned, not implemented**. Begin with one known channel; optional seven-channel checking and alert decoding are later enhancements. [Task 006 experience specification](tasks/TASK_006_NOAA_WEATHER_RADIO.md).
+3. **Task 007 — Offline Spectrum Laboratory:** import known-format I/Q captures, produce validated FFT/waterfall measurements and establish reproducible evidence for ML experiments. This follows NOAA so we get a real field experience sooner.
+4. **Tasks 008–010 — Orbital / SatDump:** authentic artifact import, supervised offline processing, then live satellite expeditions as equipment and passes allow.
+5. **Tasks 011–012 — ML foundations and first validated ML-assisted discovery:** a first measured win; the [research plan](docs/ML_AI_RESEARCH_PLAN.md) retains **all seven** long-term ML/AI directions.
+
+**Development sequencing:** Complete Task 005 review before implementing Task 006. Documentation reconciliation preserves the NOAA-first order and does not broaden Task 005 into NOAA or Task 007.
 
 ## References
 

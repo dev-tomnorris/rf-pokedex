@@ -19,6 +19,7 @@ use tauri::ipc::Channel;
 
 pub const CONFIGURED_FREQUENCY_HZ: u64 = 433_920_000;
 pub const MAX_DURATION_SECONDS: u64 = 60;
+pub const PROFILE_VERSION: u32 = 1;
 const MAX_LINE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_DIAGNOSTICS: usize = 32;
 pub(crate) const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
@@ -28,6 +29,109 @@ const SUPERVISOR_GRACE_SECONDS: u64 = 5;
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(5);
 const COMMAND_OUTPUT_LIMIT: usize = 64 * 1024;
 const STREAM_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExplorationProfileRequest {
+    #[serde(default = "default_profile_id")]
+    pub profile_id: String,
+    pub duration_seconds: Option<u64>,
+    pub dwell_seconds: Option<u64>,
+    pub sample_rate_hz: Option<u64>,
+}
+
+impl Default for ExplorationProfileRequest {
+    fn default() -> Self {
+        Self {
+            profile_id: default_profile_id(),
+            duration_seconds: None,
+            dwell_seconds: None,
+            sample_rate_hz: None,
+        }
+    }
+}
+
+fn default_profile_id() -> String {
+    "wireless_433_fixed".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplorationPlan {
+    pub engine: String,
+    pub profile_id: String,
+    pub profile_version: u32,
+    pub frequencies_hz: Vec<u64>,
+    pub hopping: bool,
+    pub dwell_seconds: Option<u64>,
+    pub duration_seconds: u64,
+    pub sample_rate_hz: Option<u64>,
+    pub coverage_kind: String,
+    pub coverage_note: String,
+}
+
+fn validate_profile(request: ExplorationProfileRequest) -> Result<ExplorationPlan, LiveError> {
+    let (frequencies_hz, hopping, default_dwell) = match request.profile_id.as_str() {
+        "wireless_433_fixed" => (vec![433_920_000], false, None),
+        "wireless_315_fixed" => (vec![315_000_000], false, None),
+        "wireless_315_433_hop" => (vec![315_000_000, 433_920_000], true, Some(10)),
+        other => {
+            return Err(LiveError::InvalidConfiguration {
+                message: format!("unsupported exploration profile: {other}"),
+            });
+        }
+    };
+    let duration_seconds = request.duration_seconds.unwrap_or(MAX_DURATION_SECONDS);
+    if !(1..=MAX_DURATION_SECONDS).contains(&duration_seconds) {
+        return Err(LiveError::InvalidConfiguration {
+            message: format!("duration must be between 1 and {MAX_DURATION_SECONDS} seconds"),
+        });
+    }
+    if !hopping && request.dwell_seconds.is_some() {
+        return Err(LiveError::InvalidConfiguration {
+            message: "dwell is only supported by the sequential hop profile".into(),
+        });
+    }
+    let dwell_seconds = if hopping {
+        let value = request.dwell_seconds.or(default_dwell).unwrap();
+        if !(1..=600).contains(&value) {
+            return Err(LiveError::InvalidConfiguration {
+                message: "hop dwell must be between 1 and 600 seconds".into(),
+            });
+        }
+        Some(value)
+    } else {
+        None
+    };
+    if let Some(sample_rate_hz) = request.sample_rate_hz {
+        if !(250_000..=1_024_000).contains(&sample_rate_hz) {
+            return Err(LiveError::InvalidConfiguration {
+                message: "sample rate must be between 250000 and 1024000 Hz".into(),
+            });
+        }
+    }
+    Ok(ExplorationPlan {
+        engine: "rtl_433".into(),
+        profile_id: request.profile_id,
+        profile_version: PROFILE_VERSION,
+        frequencies_hz,
+        hopping,
+        dwell_seconds,
+        duration_seconds,
+        sample_rate_hz: Some(request.sample_rate_hz.unwrap_or(250_000)),
+        coverage_kind: if hopping { "sequential_hop" } else { "fixed" }.into(),
+        coverage_note: if hopping && duration_seconds <= dwell_seconds.unwrap() {
+            format!(
+                "The receiver visits one configured frequency at a time; with a {duration_seconds}-second run and {}-second dwell, the second configured frequency may not be reached. Exact tune intervals are not measured by rtl_433 JSON output.",
+                dwell_seconds.unwrap()
+            )
+        } else if hopping {
+            "The receiver visits one configured frequency at a time; the other frequency is not watched during each dwell. Exact tune intervals are not measured by rtl_433 JSON output.".into()
+        } else {
+            "One configured frequency is selected for the bounded run; decoder liveness does not establish RF reception.".into()
+        },
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
@@ -49,6 +153,7 @@ pub enum LiveEvent {
         receiver: ReceiverDescriptor,
         configured_frequency_hz: u64,
         max_duration_seconds: u64,
+        plan: ExplorationPlan,
     },
     Observation(LiveObservation),
     Diagnostic {
@@ -122,7 +227,7 @@ pub struct LiveObservation {
     pub decoder_timestamp: Option<Value>,
     pub model: Option<String>,
     pub protocol: Option<Value>,
-    pub configured_frequency_hz: u64,
+    pub configured_frequency_hz: Option<u64>,
     pub reported_frequency: Option<Value>,
     pub reported_rssi: Option<Value>,
     pub reported_snr: Option<Value>,
@@ -133,6 +238,7 @@ pub struct LiveObservation {
 pub enum LiveError {
     AlreadyRunning,
     ReceiverBlocked { message: String },
+    InvalidConfiguration { message: String },
     DecoderUnavailable { message: String },
     CleanupUncertain { message: String },
     Internal { message: String },
@@ -143,6 +249,7 @@ impl std::fmt::Display for LiveError {
         match self {
             Self::AlreadyRunning => write!(formatter, "an expedition is already running"),
             Self::ReceiverBlocked { message }
+            | Self::InvalidConfiguration { message }
             | Self::DecoderUnavailable { message }
             | Self::CleanupUncertain { message }
             | Self::Internal { message } => formatter.write_str(message),
@@ -153,8 +260,11 @@ impl std::fmt::Display for LiveError {
 impl std::error::Error for LiveError {}
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartRequest {
     pub receiver: ReceiverDescriptor,
+    #[serde(default)]
+    pub profile: ExplorationProfileRequest,
 }
 
 struct SessionControl {
@@ -288,14 +398,26 @@ pub async fn start_live_expedition(
     request: StartRequest,
     channel: Channel<LiveEvent>,
 ) -> Result<String, LiveError> {
-    start_live_expedition_inner(state.inner().clone(), request.receiver, channel)
+    start_live_expedition_inner(
+        state.inner().clone(),
+        request.receiver,
+        request.profile,
+        channel,
+    )
+}
+
+#[tauri::command]
+pub async fn preview_exploration_plan(request: StartRequest) -> Result<ExplorationPlan, LiveError> {
+    validate_profile(request.profile)
 }
 
 fn start_live_expedition_inner(
     state: DecoderManager,
     receiver: ReceiverDescriptor,
+    profile: ExplorationProfileRequest,
     channel: Channel<LiveEvent>,
 ) -> Result<String, LiveError> {
+    let plan = validate_profile(profile)?;
     let run_id = format!("rtl433-{}-{}", now_ms(), std::process::id());
     let started_at = Instant::now();
     let (stop_rx, cancel) = state.reserve(run_id.clone(), Some(channel.clone()), started_at)?;
@@ -308,7 +430,8 @@ fn start_live_expedition_inner(
             });
         }
     };
-    if let Err(error) = storage.create_session(&run_id, &receiver, now_ms() as i64) {
+    if let Err(error) = storage.create_session_with_plan(&run_id, &receiver, now_ms() as i64, &plan)
+    {
         state.clear_if(&run_id);
         return Err(LiveError::Internal {
             message: format!("journal session could not be reserved: {error}"),
@@ -401,6 +524,7 @@ fn start_live_expedition_inner(
                             run_id.clone(),
                             version,
                             validated_receiver,
+                            plan,
                             channel,
                             stop_rx,
                             cancel,
@@ -723,18 +847,43 @@ fn emit_stage(
 }
 
 pub fn build_argv(serial: &str) -> Vec<String> {
-    vec![
+    build_argv_for_plan(
+        serial,
+        &validate_profile(ExplorationProfileRequest::default()).unwrap(),
+    )
+}
+
+pub fn build_argv_for_plan(serial: &str, plan: &ExplorationPlan) -> Vec<String> {
+    let mut args = vec![
         "-c".into(),
         "/dev/null".into(),
         "-d".into(),
         format!(":{serial}"),
-        "-f".into(),
-        "433.92M".into(),
+    ];
+    for frequency in &plan.frequencies_hz {
+        args.extend(["-f".into(), format_frequency(*frequency)]);
+    }
+    if let Some(dwell) = plan.dwell_seconds {
+        args.extend(["-H".into(), dwell.to_string()]);
+    }
+    if let Some(sample_rate) = plan.sample_rate_hz {
+        args.extend(["-s".into(), sample_rate.to_string()]);
+    }
+    args.extend([
         "-F".into(),
         "json".into(),
         "-T".into(),
-        "60".into(),
-    ]
+        plan.duration_seconds.to_string(),
+    ]);
+    args
+}
+
+fn format_frequency(frequency: u64) -> String {
+    match frequency {
+        433_920_000 => "433.92M".into(),
+        315_000_000 => "315M".into(),
+        other => other.to_string(),
+    }
 }
 
 fn decoder_version_bounded(cancel: &Arc<AtomicBool>) -> Result<String, String> {
@@ -808,6 +957,7 @@ fn supervise(
     run_id: String,
     version: String,
     receiver: ReceiverDescriptor,
+    plan: ExplorationPlan,
     channel: Channel<LiveEvent>,
     stop_rx: mpsc::Receiver<()>,
     cancel: Arc<AtomicBool>,
@@ -825,6 +975,7 @@ fn supervise(
     let mut child = match spawn_decoder(
         &executable,
         receiver.usb.serial.as_deref().unwrap_or_default(),
+        &plan,
     ) {
         Ok(child) => child,
         Err(error) => {
@@ -910,8 +1061,9 @@ fn supervise(
             run_id: run_id.clone(),
             decoder_version: version,
             receiver: receiver.clone(),
-            configured_frequency_hz: CONFIGURED_FREQUENCY_HZ,
-            max_duration_seconds: MAX_DURATION_SECONDS,
+            configured_frequency_hz: plan.frequencies_hz[0],
+            max_duration_seconds: plan.duration_seconds,
+            plan: plan.clone(),
         },
     );
     supervise_child(
@@ -919,15 +1071,20 @@ fn supervise(
         &mut child,
         channel,
         stop_rx,
-        Duration::from_secs(MAX_DURATION_SECONDS + SUPERVISOR_GRACE_SECONDS),
+        Duration::from_secs(plan.duration_seconds + SUPERVISOR_GRACE_SECONDS),
         cancel,
         Some(storage),
+        if plan.hopping {
+            None
+        } else {
+            Some(plan.frequencies_hz[0])
+        },
     )
 }
 
-fn spawn_decoder(executable: &str, serial: &str) -> Result<Child, String> {
+fn spawn_decoder(executable: &str, serial: &str, plan: &ExplorationPlan) -> Result<Child, String> {
     Command::new(executable)
-        .args(build_argv(serial))
+        .args(build_argv_for_plan(serial, plan))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -942,6 +1099,7 @@ fn supervise_child(
     max_runtime: Duration,
     cancel: Arc<AtomicBool>,
     storage: Option<Arc<JournalStore>>,
+    configured_frequency_hz: Option<u64>,
 ) -> bool {
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take().expect("stderr was piped");
@@ -970,6 +1128,7 @@ fn supervise_child(
                 &mut diagnostics,
                 storage.as_ref(),
                 &mut storage_failed,
+                configured_frequency_hz,
             );
         }
         if child_status.is_none()
@@ -1007,6 +1166,7 @@ fn supervise_child(
                     &mut diagnostics,
                     storage.as_ref(),
                     &mut storage_failed,
+                    configured_frequency_hz,
                 );
             }
             let status = child_status.take().expect("child status was checked");
@@ -1101,6 +1261,7 @@ fn process_stream_line<S: EventSink>(
     diagnostics: &mut VecDeque<String>,
     storage: Option<&Arc<JournalStore>>,
     storage_failed: &mut bool,
+    configured_frequency_hz: Option<u64>,
 ) {
     let line = String::from_utf8_lossy(&record.bytes).into_owned();
     if record.stream == "stderr" {
@@ -1143,7 +1304,8 @@ fn process_stream_line<S: EventSink>(
         return;
     }
     match parse_json_line(run_id, *line_number, &line) {
-        Ok(observation) => {
+        Ok(mut observation) => {
+            observation.configured_frequency_hz = configured_frequency_hz;
             *observations += 1;
             if let Some(storage) = storage {
                 if storage.record_observation(&observation).is_err() {
@@ -1258,6 +1420,15 @@ pub fn parse_json_line(
     line_number: u64,
     raw_line: &str,
 ) -> Result<LiveObservation, String> {
+    parse_json_line_for_frequency(run_id, line_number, raw_line, Some(CONFIGURED_FREQUENCY_HZ))
+}
+
+fn parse_json_line_for_frequency(
+    run_id: &str,
+    line_number: u64,
+    raw_line: &str,
+    configured_frequency_hz: Option<u64>,
+) -> Result<LiveObservation, String> {
     if raw_line.len() > MAX_LINE_BYTES {
         return Err("JSONL line exceeded the 64 KiB safety limit".into());
     }
@@ -1285,7 +1456,7 @@ pub fn parse_json_line(
         decoder_timestamp,
         model,
         protocol,
-        configured_frequency_hz: CONFIGURED_FREQUENCY_HZ,
+        configured_frequency_hz,
         reported_frequency,
         reported_rssi,
         reported_snr,
@@ -1437,7 +1608,13 @@ mod tests {
         });
         let manager = DecoderManager::default();
         let receiver = test_receiver();
-        let run_id = start_live_expedition_inner(manager.clone(), receiver, channel).unwrap();
+        let run_id = start_live_expedition_inner(
+            manager.clone(),
+            receiver,
+            ExplorationProfileRequest::default(),
+            channel,
+        )
+        .unwrap();
         command_returned.store(true, Ordering::Release);
         let (first_event, first_before_return) =
             event_rx.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -1554,12 +1731,90 @@ mod tests {
                 ":ABC",
                 "-f",
                 "433.92M",
+                "-s",
+                "250000",
                 "-F",
                 "json",
                 "-T",
                 "60"
             ]
         );
+    }
+
+    #[test]
+    fn profile_validation_maps_fixed_315_without_hop_settings() {
+        let plan = validate_profile(ExplorationProfileRequest {
+            profile_id: "wireless_315_fixed".into(),
+            duration_seconds: Some(20),
+            dwell_seconds: None,
+            sample_rate_hz: Some(1_024_000),
+        })
+        .unwrap();
+        assert_eq!(plan.frequencies_hz, vec![315_000_000]);
+        assert!(!plan.hopping);
+        assert_eq!(plan.dwell_seconds, None);
+        assert_eq!(
+            build_argv_for_plan("ABC", &plan),
+            vec![
+                "-c",
+                "/dev/null",
+                "-d",
+                ":ABC",
+                "-f",
+                "315M",
+                "-s",
+                "1024000",
+                "-F",
+                "json",
+                "-T",
+                "20"
+            ]
+        );
+    }
+
+    #[test]
+    fn hop_profile_is_sequential_and_rejects_duplicate_or_unsupported_settings() {
+        let plan = validate_profile(ExplorationProfileRequest {
+            profile_id: "wireless_315_433_hop".into(),
+            duration_seconds: Some(30),
+            dwell_seconds: Some(7),
+            sample_rate_hz: None,
+        })
+        .unwrap();
+        assert_eq!(plan.frequencies_hz, vec![315_000_000, 433_920_000]);
+        assert_eq!(plan.dwell_seconds, Some(7));
+        assert!(plan.coverage_note.contains("not watched"));
+        assert!(
+            build_argv_for_plan("ABC", &plan)
+                .windows(2)
+                .any(|pair| pair[0] == "-H" && pair[1] == "7")
+        );
+        assert!(
+            validate_profile(ExplorationProfileRequest {
+                profile_id: "wireless_433_fixed".into(),
+                duration_seconds: Some(0),
+                dwell_seconds: None,
+                sample_rate_hz: None,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_profile(ExplorationProfileRequest {
+                profile_id: "wireless_433_fixed".into(),
+                duration_seconds: None,
+                dwell_seconds: Some(4),
+                sample_rate_hz: None,
+            })
+            .is_err()
+        );
+        let bounded_hop = validate_profile(ExplorationProfileRequest {
+            profile_id: "wireless_315_433_hop".into(),
+            duration_seconds: Some(60),
+            dwell_seconds: Some(60),
+            sample_rate_hz: None,
+        })
+        .unwrap();
+        assert!(bounded_hop.coverage_note.contains("may not be reached"));
     }
 
     #[test]
@@ -1585,6 +1840,7 @@ mod tests {
             },
             configured_frequency_hz: CONFIGURED_FREQUENCY_HZ,
             max_duration_seconds: MAX_DURATION_SECONDS,
+            plan: validate_profile(ExplorationProfileRequest::default()).unwrap(),
         })
         .unwrap();
         assert_eq!(payload["event"], "started");
@@ -1647,6 +1903,7 @@ mod tests {
             Duration::from_secs(2),
             Arc::new(AtomicBool::new(false)),
             None,
+            Some(CONFIGURED_FREQUENCY_HZ),
         );
         let events = sink.0.lock().unwrap();
         assert!(matches!(
@@ -1678,6 +1935,7 @@ mod tests {
             Duration::from_secs(2),
             Arc::new(AtomicBool::new(false)),
             None,
+            Some(CONFIGURED_FREQUENCY_HZ),
         );
         stopper.join().unwrap();
         assert!(
@@ -1698,6 +1956,7 @@ mod tests {
             Duration::from_millis(50),
             Arc::new(AtomicBool::new(false)),
             None,
+            Some(CONFIGURED_FREQUENCY_HZ),
         );
         assert!(
             matches!(sink.0.lock().unwrap().last(), Some(LiveEvent::Ended { outcome, .. }) if outcome == "timeout")
@@ -1716,6 +1975,7 @@ mod tests {
             Duration::from_secs(2),
             Arc::new(AtomicBool::new(false)),
             None,
+            Some(CONFIGURED_FREQUENCY_HZ),
         );
         assert!(
             matches!(sink.0.lock().unwrap().last(), Some(LiveEvent::Ended { outcome, exit_code: Some(7), .. }) if outcome == "failed")
@@ -1741,7 +2001,11 @@ mod tests {
 
     #[test]
     fn startup_failure_is_reported_without_a_child() {
-        let error = match spawn_decoder("/definitely/missing/rtl_433", "SERIAL") {
+        let error = match spawn_decoder(
+            "/definitely/missing/rtl_433",
+            "SERIAL",
+            &validate_profile(ExplorationProfileRequest::default()).unwrap(),
+        ) {
             Ok(_) => panic!("missing decoder unexpectedly spawned"),
             Err(error) => error,
         };
@@ -1828,6 +2092,7 @@ mod tests {
             Duration::from_secs(2),
             Arc::new(AtomicBool::new(false)),
             Some(Arc::new(store)),
+            Some(CONFIGURED_FREQUENCY_HZ),
         )
         .then_some(());
         let reopened = JournalStore::open_for_test(path.clone()).unwrap();

@@ -190,6 +190,78 @@ describe("receiver scan panel", () => {
     expect(container.textContent).toContain("No active reception");
   });
 
+  it("explains technical controls and locks them after the decoder starts", async () => {
+    let channel: { onmessage?: (event: unknown) => void } | undefined;
+    invokeMock.mockImplementation((command, args) => {
+      if (command === "list_rtl_sdr_receivers") {
+        return Promise.resolve({
+          receivers: [{
+            index: 0,
+            name: "Fake receiver",
+            usb: { manufacturer: "Test", product: "Fake", serial: "TEST-1", read_error: null },
+            identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "TEST-1", warning: null },
+          }],
+        });
+      }
+      if (command === "start_live_expedition") {
+        channel = (args as { channel?: { onmessage?: (event: unknown) => void } }).channel;
+        channel?.onmessage?.({
+          event: "started",
+          data: {
+            runId: "run-controls",
+            decoderVersion: "25.12",
+            receiver: {
+              index: 0,
+              name: "Fake receiver",
+              usb: { manufacturer: "Test", product: "Fake", serial: "TEST-1", read_error: null },
+              identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "TEST-1", warning: null },
+            },
+            configuredFrequencyHz: 433920000,
+            maxDurationSeconds: 60,
+            plan: {
+              engine: "rtl_433",
+              profileId: "wireless_433_fixed",
+              profileVersion: 1,
+              frequenciesHz: [433920000],
+              hopping: false,
+              dwellSeconds: null,
+              durationSeconds: 60,
+              sampleRateHz: 250000,
+              coverageKind: "fixed",
+              coverageNote: "fixed",
+            },
+          },
+        });
+        return new Promise(() => undefined);
+      }
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    expect(container.textContent).toContain("I/Q samples per second");
+    expect(container.textContent).toContain("1.024 MS/s is wider, not inherently better");
+    expect(container.textContent).toContain("Sequential hop visits one at a time");
+    expect(container.textContent).not.toContain("Engine default · 250 kHz");
+    const scanButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => {
+      scanButton?.click();
+      await Promise.resolve();
+    });
+    const selectButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => selectButton?.click());
+    const startButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start listening"));
+    await act(async () => {
+      startButton?.click();
+      await Promise.resolve();
+    });
+    expect(channel).toBeTruthy();
+    expect(container.querySelectorAll(".live-field select:disabled")).toHaveLength(2);
+    expect(container.querySelectorAll(".live-field input:disabled")).toHaveLength(1);
+  });
+
   it("accepts lifecycle events delivered before start resolves and reaches terminal state", async () => {
     invokeMock.mockImplementation((command, args) => {
       if (command === "list_rtl_sdr_receivers") {
