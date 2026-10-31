@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -69,6 +69,25 @@ pub struct JournalObservation {
 #[serde(rename_all = "camelCase")]
 pub struct JournalSessionDetail {
     pub session: JournalSession,
+    pub observations: Vec<JournalObservation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Discovery {
+    pub discovery_id: String,
+    pub title: String,
+    pub note: Option<String>,
+    pub evidence_label: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub observation_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveryDetail {
+    pub discovery: Discovery,
     pub observations: Vec<JournalObservation>,
 }
 
@@ -200,6 +219,88 @@ impl JournalStore {
         })
     }
 
+    pub fn list_discoveries(&self) -> Result<Vec<Discovery>, String> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare("SELECT discovery_id, title, note, evidence_label, created_at_ms, updated_at_ms, (SELECT COUNT(*) FROM discovery_observation_links link WHERE link.discovery_id = discoveries.discovery_id) FROM discoveries ORDER BY created_at_ms DESC").map_err(db_error)?;
+            statement.query_map([], discovery_from_row).map_err(db_error)?.map(|row| row.map_err(db_error)).collect()
+        })
+    }
+
+    pub fn get_discovery(&self, discovery_id: &str) -> Result<Option<DiscoveryDetail>, String> {
+        self.with_connection(|connection| {
+            let discovery = connection.query_row("SELECT discovery_id, title, note, evidence_label, created_at_ms, updated_at_ms, (SELECT COUNT(*) FROM discovery_observation_links link WHERE link.discovery_id = discoveries.discovery_id) FROM discoveries WHERE discovery_id = ?1", params![discovery_id], discovery_from_row).optional().map_err(db_error)?;
+            let Some(discovery) = discovery else { return Ok(None); };
+            let mut statement = connection.prepare("SELECT observation_id, session_id, line_number, raw_json, fields_json, source_kind, receipt_timestamp_ms, decoder_timestamp_json, model, protocol_json, configured_frequency_hz, reported_frequency_json, reported_rssi_json, reported_snr_json FROM observations WHERE observation_id IN (SELECT observation_id FROM discovery_observation_links WHERE discovery_id = ?1) ORDER BY receipt_timestamp_ms, line_number").map_err(db_error)?;
+            let observations = statement.query_map(params![discovery_id], observation_from_row).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?;
+            Ok(Some(DiscoveryDetail { discovery, observations }))
+        })
+    }
+
+    pub fn create_discovery(
+        &self,
+        title: &str,
+        note: Option<&str>,
+        evidence_label: &str,
+        observation_ids: &[String],
+        created_at_ms: i64,
+    ) -> Result<String, String> {
+        validate_discovery_input(title, note, evidence_label, observation_ids)?;
+        let discovery_id = format!("discovery-{created_at_ms}-{}", unique_suffix());
+        self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            for observation_id in observation_ids {
+                let valid: Option<String> = transaction.query_row("SELECT observation_id FROM observations WHERE observation_id = ?1 AND source_kind = 'rtl_433_live'", params![observation_id], |row| row.get(0)).optional().map_err(db_error)?;
+                if valid.is_none() { return Err(format!("saved real observation {observation_id} was not found")); }
+            }
+            transaction.execute("INSERT INTO discoveries (discovery_id, title, note, evidence_label, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?5)", params![discovery_id, title.trim(), note.map(str::trim).filter(|value| !value.is_empty()), evidence_label, created_at_ms]).map_err(db_error)?;
+            for observation_id in observation_ids {
+                transaction.execute("INSERT INTO discovery_observation_links (discovery_id, observation_id, evidence_label) VALUES (?1, ?2, ?3)", params![discovery_id, observation_id, evidence_label]).map_err(db_error)?;
+            }
+            transaction.commit().map_err(db_error)?;
+            Ok(discovery_id)
+        })
+    }
+
+    pub fn update_discovery(
+        &self,
+        discovery_id: &str,
+        title: &str,
+        note: Option<&str>,
+        evidence_label: &str,
+        updated_at_ms: i64,
+    ) -> Result<(), String> {
+        validate_discovery_input(title, note, evidence_label, &[String::from("placeholder")])?;
+        self.with_connection(|connection| {
+            let updated = connection.execute("UPDATE discoveries SET title = ?2, note = ?3, evidence_label = ?4, updated_at_ms = ?5 WHERE discovery_id = ?1", params![discovery_id, title.trim(), note.map(str::trim).filter(|value| !value.is_empty()), evidence_label, updated_at_ms]).map_err(db_error)?;
+            if updated != 1 { return Err(format!("discovery {discovery_id} was not found")); }
+            connection.execute("UPDATE discovery_observation_links SET evidence_label = ?2 WHERE discovery_id = ?1", params![discovery_id, evidence_label]).map_err(db_error)?;
+            Ok(())
+        })
+    }
+
+    pub fn link_observations(
+        &self,
+        discovery_id: &str,
+        observation_ids: &[String],
+        updated_at_ms: i64,
+    ) -> Result<(), String> {
+        if observation_ids.is_empty() {
+            return Err("select at least one saved real observation".into());
+        }
+        self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            let exists: Option<String> = transaction.query_row("SELECT discovery_id FROM discoveries WHERE discovery_id = ?1", params![discovery_id], |row| row.get(0)).optional().map_err(db_error)?;
+            if exists.is_none() { return Err(format!("discovery {discovery_id} was not found")); }
+            for observation_id in observation_ids {
+                let valid: Option<String> = transaction.query_row("SELECT observation_id FROM observations WHERE observation_id = ?1 AND source_kind = 'rtl_433_live'", params![observation_id], |row| row.get(0)).optional().map_err(db_error)?;
+                if valid.is_none() { return Err(format!("saved real observation {observation_id} was not found")); }
+                transaction.execute("INSERT OR IGNORE INTO discovery_observation_links (discovery_id, observation_id, evidence_label) SELECT ?1, ?2, evidence_label FROM discoveries WHERE discovery_id = ?1", params![discovery_id, observation_id]).map_err(db_error)?;
+            }
+            transaction.execute("UPDATE discoveries SET updated_at_ms = ?2 WHERE discovery_id = ?1", params![discovery_id, updated_at_ms]).map_err(db_error)?;
+            transaction.commit().map_err(db_error)
+        })
+    }
+
     fn attach_diagnostics(
         &self,
         connection: &Connection,
@@ -242,6 +343,87 @@ pub async fn get_journal_session(
         .map_err(|error| format!("journal read worker failed: {error}"))?
 }
 
+#[tauri::command]
+pub async fn list_discoveries(state: State<'_, JournalStore>) -> Result<Vec<Discovery>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.list_discoveries())
+        .await
+        .map_err(|error| format!("journal read worker failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn get_discovery(
+    state: State<'_, JournalStore>,
+    discovery_id: String,
+) -> Result<Option<DiscoveryDetail>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.get_discovery(&discovery_id))
+        .await
+        .map_err(|error| format!("journal read worker failed: {error}"))?
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDiscoveryRequest {
+    pub title: String,
+    pub note: Option<String>,
+    pub evidence_label: String,
+    pub observation_ids: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn create_discovery(
+    state: State<'_, JournalStore>,
+    request: CreateDiscoveryRequest,
+) -> Result<String, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.create_discovery(
+            &request.title,
+            request.note.as_deref(),
+            &request.evidence_label,
+            &request.observation_ids,
+            now_ms(),
+        )
+    })
+    .await
+    .map_err(|error| format!("journal write worker failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn update_discovery(
+    state: State<'_, JournalStore>,
+    discovery_id: String,
+    request: CreateDiscoveryRequest,
+) -> Result<(), String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.update_discovery(
+            &discovery_id,
+            &request.title,
+            request.note.as_deref(),
+            &request.evidence_label,
+            now_ms(),
+        )
+    })
+    .await
+    .map_err(|error| format!("journal write worker failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn link_discovery_observations(
+    state: State<'_, JournalStore>,
+    discovery_id: String,
+    observation_ids: Vec<String>,
+) -> Result<(), String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.link_observations(&discovery_id, &observation_ids, now_ms())
+    })
+    .await
+    .map_err(|error| format!("journal write worker failed: {error}"))?
+}
+
 fn migrate(connection: &Connection) -> Result<(), String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -254,6 +436,11 @@ fn migrate(connection: &Connection) -> Result<(), String> {
     if version == 0 {
         let transaction = connection.unchecked_transaction().map_err(db_error)?;
         transaction.execute_batch("CREATE TABLE sessions (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0); CREATE TABLE observations (observation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, line_number INTEGER NOT NULL, raw_json TEXT NOT NULL, fields_json TEXT NOT NULL, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), receipt_timestamp_ms INTEGER NOT NULL, decoder_timestamp_json TEXT, model TEXT, protocol_json TEXT, configured_frequency_hz INTEGER NOT NULL, reported_frequency_json TEXT, reported_rssi_json TEXT, reported_snr_json TEXT, UNIQUE(session_id, line_number)); CREATE TABLE session_diagnostics (diagnostic_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, source TEXT NOT NULL, message TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL); CREATE INDEX sessions_recent ON sessions(created_at_ms DESC); CREATE INDEX observations_session ON observations(session_id, line_number); CREATE INDEX diagnostics_session ON session_diagnostics(session_id, diagnostic_id); PRAGMA user_version = 1;").map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    if version < 2 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        transaction.execute_batch("CREATE TABLE discoveries (discovery_id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 120), note TEXT, evidence_label TEXT NOT NULL CHECK (evidence_label IN ('unidentified','candidate','user_labeled')), created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE TABLE discovery_observation_links (discovery_id TEXT NOT NULL REFERENCES discoveries(discovery_id) ON DELETE CASCADE, observation_id TEXT NOT NULL REFERENCES observations(observation_id) ON DELETE CASCADE, evidence_label TEXT NOT NULL CHECK (evidence_label IN ('unidentified','candidate','user_labeled')), PRIMARY KEY (discovery_id, observation_id)); CREATE INDEX discoveries_recent ON discoveries(updated_at_ms DESC); CREATE INDEX discovery_links_observation ON discovery_observation_links(observation_id); PRAGMA user_version = 2;").map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
     }
     Ok(())
@@ -346,6 +533,56 @@ fn truncate(value: &str, max_bytes: usize) -> String {
 }
 fn db_error(error: rusqlite::Error) -> String {
     format!("journal database error: {error}")
+}
+
+fn validate_discovery_input(
+    title: &str,
+    note: Option<&str>,
+    evidence_label: &str,
+    observation_ids: &[String],
+) -> Result<(), String> {
+    let title = title.trim();
+    if title.is_empty() || title.len() > 120 {
+        return Err("discovery name must be between 1 and 120 characters".into());
+    }
+    if note.map(str::len).unwrap_or(0) > 4000 {
+        return Err("field notes must be at most 4000 characters".into());
+    }
+    if !matches!(
+        evidence_label,
+        "unidentified" | "candidate" | "user_labeled"
+    ) {
+        return Err("evidence label must be unidentified, candidate, or user_labeled".into());
+    }
+    if observation_ids.is_empty() {
+        return Err("select at least one saved real observation".into());
+    }
+    Ok(())
+}
+
+fn unique_suffix() -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn discovery_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Discovery> {
+    Ok(Discovery {
+        discovery_id: row.get(0)?,
+        title: row.get(1)?,
+        note: row.get(2)?,
+        evidence_label: row.get(3)?,
+        created_at_ms: row.get(4)?,
+        updated_at_ms: row.get(5)?,
+        observation_count: row.get(6)?,
+    })
 }
 
 #[cfg(test)]
@@ -469,6 +706,96 @@ mod tests {
             .finish_session("missing", "stopped", None, 10, &[])
             .unwrap_err();
         assert!(error.contains("was not found"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn discovery_requires_saved_real_evidence_and_survives_reopen() {
+        let path = temp_path("discoveries");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        store
+            .create_session("run-discovery", &receiver(), 10)
+            .unwrap();
+        let first = parse_json_line(
+            "run-discovery",
+            1,
+            r#"{"model":"meter","unknown_key":{"kept":true}}"#,
+        )
+        .unwrap();
+        let second =
+            parse_json_line("run-discovery", 2, r#"{"model":"meter","protocol":7}"#).unwrap();
+        store.record_observation(&first).unwrap();
+        store.record_observation(&second).unwrap();
+        let ids = vec![format!("run-discovery:1"), format!("run-discovery:2")];
+        let discovery_id = store
+            .create_discovery(
+                "Back porch meter",
+                Some("Check again next expedition"),
+                "candidate",
+                &ids,
+                30,
+            )
+            .unwrap();
+        store.link_observations(&discovery_id, &ids, 31).unwrap();
+        let detail = JournalStore::open_for_test(path.clone())
+            .unwrap()
+            .get_discovery(&discovery_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.discovery.title, "Back porch meter");
+        assert_eq!(detail.observations.len(), 2);
+        assert_eq!(detail.observations[0].fields["unknown_key"]["kept"], true);
+        assert_eq!(detail.discovery.observation_count, 2);
+        let invalid = store
+            .create_discovery(
+                "No evidence",
+                None,
+                "unidentified",
+                &["missing:1".into()],
+                40,
+            )
+            .unwrap_err();
+        assert!(invalid.contains("was not found"));
+        let duplicate = store.link_observations(&discovery_id, &ids, 41);
+        assert!(duplicate.is_ok());
+        assert_eq!(
+            store
+                .get_discovery(&discovery_id)
+                .unwrap()
+                .unwrap()
+                .observations
+                .len(),
+            2
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn v1_schema_migrates_without_losing_observations() {
+        let path = temp_path("v1-upgrade");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        store.create_session("run-v1", &receiver(), 10).unwrap();
+        let observation = parse_json_line("run-v1", 1, r#"{"model":"legacy"}"#).unwrap();
+        store.record_observation(&observation).unwrap();
+        drop(store);
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute("DROP TABLE discovery_observation_links", [])
+            .ok();
+        connection.execute("DROP TABLE discoveries", []).ok();
+        connection.pragma_update(None, "user_version", 1).unwrap();
+        drop(connection);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        assert_eq!(
+            reopened
+                .get_session("run-v1")
+                .unwrap()
+                .unwrap()
+                .observations
+                .len(),
+            1
+        );
+        assert!(reopened.list_discoveries().unwrap().is_empty());
         let _ = fs::remove_file(path);
     }
 }

@@ -36,7 +36,12 @@ pub fn run() {
             live_rtl433::start_live_expedition,
             live_rtl433::stop_live_expedition,
             storage::list_journal_sessions,
-            storage::get_journal_session
+            storage::get_journal_session,
+            storage::list_discoveries,
+            storage::get_discovery,
+            storage::create_discovery,
+            storage::update_discovery,
+            storage::link_discovery_observations
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -165,7 +170,12 @@ mod tests {
                 live_rtl433::start_live_expedition,
                 live_rtl433::stop_live_expedition,
                 storage::list_journal_sessions,
-                storage::get_journal_session
+                storage::get_journal_session,
+                storage::list_discoveries,
+                storage::get_discovery,
+                storage::create_discovery,
+                storage::update_discovery,
+                storage::link_discovery_observations
             ])
             .build(mock_context(noop_assets()))
             .unwrap();

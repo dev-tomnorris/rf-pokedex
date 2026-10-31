@@ -274,4 +274,88 @@ describe("durable journal", () => {
     expect(container.textContent).toContain("{\"unknown\":true}");
     expect(container.textContent).toContain("saved real evidence");
   });
+
+  it("renders persisted discoveries separately from synthetic sample material", async () => {
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_discoveries") return Promise.resolve([{ discoveryId: "discovery-1", title: "Porch meter", note: "Watch again", evidenceLabel: "candidate", createdAtMs: 1, updatedAtMs: 2, observationCount: 2 }]);
+      if (command === "get_discovery") return Promise.resolve({ discovery: { discoveryId: "discovery-1", title: "Porch meter", note: "Watch again", evidenceLabel: "candidate", createdAtMs: 1, updatedAtMs: 2, observationCount: 2 }, observations: [{ observationId: "saved-run:1", sessionId: "saved-run", lineNumber: 1, rawJson: '{"unknown":true}', fields: { unknown: true }, sourceKind: "rtl_433_live", receiptTimestampMs: 4, decoderTimestamp: null, model: "meter", protocol: null, configuredFrequencyHz: 433920000, reportedFrequency: null, reportedRssi: null, reportedSnr: null }] });
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const collectionButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Collection"));
+    await act(async () => { collectionButton?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Porch meter");
+    expect(collectionButton?.querySelector(".nav-count")?.textContent).toBe("1");
+    expect(container.textContent).toContain("2 linked real observations");
+    expect(container.textContent).toContain("Real decoder / rtl_433");
+    expect(container.textContent).not.toContain("Synthetic demo");
+    expect(container.textContent).not.toContain("Fictional fixture entity");
+    const card = container.querySelector<HTMLButtonElement>(".discovery-card");
+    await act(async () => { card?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Real decoder / rtl_433 · curated");
+    expect(container.textContent).toContain("{\"unknown\":true}");
+  });
+
+  it("uses curated discovery count instead of loaded synthetic fixture models", async () => {
+    vi.useFakeTimers();
+    invokeMock.mockImplementation((command) => command === "list_discoveries" ? Promise.resolve([]) : Promise.resolve(undefined));
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const openSample = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Open sample expedition"));
+    await act(async () => {
+      openSample?.click();
+      await vi.advanceTimersByTimeAsync(220);
+    });
+    expect(container.textContent).toContain("SYNTHETIC_TEST_SENSOR");
+    const collectionButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Collection"));
+    await act(async () => { collectionButton?.click(); await Promise.resolve(); });
+    expect(collectionButton?.querySelector(".nav-count")).toBeNull();
+    expect(container.textContent).toContain("Sample Gallery");
+    expect(container.textContent).toContain("SYNTHETIC DEMO");
+    expect(invokeMock.mock.calls.some(([command]) => command === "create_discovery")).toBe(false);
+  });
+
+  it("creates a real discovery from selected saved evidence and closes accessibly", async () => {
+    const session = { runId: "saved-run", sourceKind: "rtl_433_live", createdAtMs: 1, startedAtMs: 2, endedAtMs: 3, decoderName: "rtl_433", decoderVersion: "25.12", configuredFrequencyHz: 433920000, maxDurationSeconds: 60, listeningDurationMs: 1, receiverSnapshot: { index: 0, name: "Receiver", usb: { manufacturer: "Test", product: "Dongle", serial: "S1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "S1", warning: null } }, outcome: "ended", exitCode: 0, observationCount: 1, diagnostics: [] };
+    const observation = { observationId: "saved-run:1", sessionId: "saved-run", lineNumber: 1, rawJson: '{"model":"meter"}', fields: { model: "meter" }, sourceKind: "rtl_433_live", receiptTimestampMs: 4, decoderTimestamp: null, model: "meter", protocol: null, configuredFrequencyHz: 433920000, reportedFrequency: null, reportedRssi: null, reportedSnr: null };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_journal_sessions") return Promise.resolve([session]);
+      if (command === "get_journal_session") return Promise.resolve({ session, observations: [observation] });
+      if (command === "create_discovery") return Promise.resolve("discovery-1");
+      if (command === "list_discoveries") return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const journalButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Journal"));
+    await act(async () => { journalButton?.click(); await Promise.resolve(); });
+    const sessionButton = container.querySelector<HTMLButtonElement>(".journal-session-card");
+    await act(async () => { sessionButton?.click(); await Promise.resolve(); });
+    const checkbox = container.querySelector<HTMLInputElement>(".observation-select input");
+    act(() => checkbox?.click());
+    const curateButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Curate selected evidence"));
+    act(() => curateButton?.focus());
+    await act(async () => { curateButton?.click(); await Promise.resolve(); });
+    expect(container.querySelector('[role="dialog"]')).toBeTruthy();
+    expect(document.activeElement).toBe(container.querySelector(".close-button"));
+    expect(invokeMock.mock.calls.some(([command]) => command === "create_discovery")).toBe(false);
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(curateButton);
+    await act(async () => { curateButton?.click(); await Promise.resolve(); });
+    const saveButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Save to Collection"));
+    await act(async () => { saveButton?.click(); await Promise.resolve(); });
+    const createCall = invokeMock.mock.calls.find(([command]) => command === "create_discovery");
+    expect(createCall?.[1]).toEqual({ request: expect.objectContaining({ observationIds: ["saved-run:1"] }) });
+  });
 });

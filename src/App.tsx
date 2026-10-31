@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import sampleJsonl from "./fixtures/sample-observations.jsonl?raw";
 import emptyJsonl from "./fixtures/empty.jsonl?raw";
 import { parseSyntheticJsonl } from "./fixtureParser";
@@ -20,7 +20,7 @@ import {
   type LiveState,
   calculateLiveDurations,
 } from "./liveExpedition";
-import { getJournalSession, listJournalSessions, type JournalSession, type JournalSessionDetail } from "./journal";
+import { createDiscovery, getDiscovery, getJournalSession, listDiscoveries, listJournalSessions, type Discovery, type DiscoveryDetail, type EvidenceLabel, type JournalObservation, type JournalSession, type JournalSessionDetail } from "./journal";
 import type { NormalizedObservation, ParseResult } from "./types";
 
 type View = "explore" | "collection" | "journal";
@@ -58,7 +58,16 @@ function SourceBadge() {
   return (
     <span className="source-badge">
       <span className="source-dot" />
-      Synthetic demo
+      SYNTHETIC DEMO
+    </span>
+  );
+}
+
+function RealDiscoveryBadge() {
+  return (
+    <span className="source-badge real-source-badge">
+      <span className="source-dot" />
+      Real decoder / rtl_433 · curated
     </span>
   );
 }
@@ -88,6 +97,12 @@ function App() {
   const [journalLoading, setJournalLoading] = useState(true);
   const [journalError, setJournalError] = useState<string | null>(null);
   const [journalDetail, setJournalDetail] = useState<JournalSessionDetail | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [discoveries, setDiscoveries] = useState<Discovery[]>([]);
+  const [discoveriesLoaded, setDiscoveriesLoaded] = useState(false);
+  const [discoveryDetail, setDiscoveryDetail] = useState<DiscoveryDetail | null>(null);
+  const [discoveryComposer, setDiscoveryComposer] = useState<JournalObservation[] | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const liveRunRef = useRef<string | null>(null);
   const [, refreshElapsed] = useState(0);
 
@@ -109,6 +124,13 @@ function App() {
     return () => { active = false; };
   }, [view, liveState]);
 
+  useEffect(() => {
+    if (view !== "collection") return;
+    let active = true;
+    void listDiscoveries().then((items) => { if (active) { setDiscoveries(items); setDiscoveriesLoaded(true); setDiscoveryError(null); } }).catch((error) => { if (active) setDiscoveryError(journalErrorMessage(error)); });
+    return () => { active = false; };
+  }, [view, journalDetail]);
+
   const loadFixture = (fixture: string = sampleJsonl) => {
     setLoading(true);
     window.setTimeout(() => {
@@ -120,11 +142,6 @@ function App() {
 
   const observations = result?.observations ?? [];
   const issues = result?.issues ?? [];
-  const models = useMemo(
-    () => [...new Set(observations.map((item) => item.model).filter(Boolean))],
-    [observations],
-  );
-
   const refreshReceivers = async () => {
     setReceiverStatus("loading");
     setReceiverError(null);
@@ -237,7 +254,7 @@ function App() {
             onClick={() => setView("collection")}
             icon="✦"
             label="Collection"
-            count={result ? models.length : undefined}
+            count={discoveriesLoaded && discoveries.length > 0 ? discoveries.length : undefined}
           />
           <NavItem
             active={view === "journal"}
@@ -310,9 +327,13 @@ function App() {
         )}
         {view === "collection" && (
           <Collection
-            observations={observations}
-            onLoad={() => loadFixture()}
-            onSelect={setSelected}
+            discoveries={discoveries}
+            sampleObservations={observations}
+            detail={discoveryDetail}
+            error={discoveryError}
+            onLoad={() => setView("journal")}
+            onSelect={async (discoveryId) => { try { setDiscoveryDetail(await getDiscovery(discoveryId)); } catch (error) { setDiscoveryError(journalErrorMessage(error)); } }}
+            onSelectSynthetic={setSelected}
           />
         )}
         {view === "journal" && (
@@ -322,10 +343,12 @@ function App() {
             loading={journalLoading}
             error={journalError}
             detail={journalDetail}
+            selectedRunId={selectedRunId}
             onOpenSession={async (runId) => {
-              try { setJournalDetail(await getJournalSession(runId)); setJournalError(null); }
+              try { setSelectedRunId(runId); setJournalDetail(await getJournalSession(runId)); setJournalError(null); }
               catch (error) { setJournalError(journalErrorMessage(error)); }
             }}
+            onCreateDiscovery={setDiscoveryComposer}
             onLoad={() => loadFixture()}
             onLoadEmpty={() => loadFixture(emptyJsonl)}
           />
@@ -338,6 +361,7 @@ function App() {
           onClose={() => setSelected(null)}
         />
       )}
+      {discoveryComposer && <DiscoveryComposer observations={discoveryComposer} onClose={() => setDiscoveryComposer(null)} onCreated={async () => { setDiscoveryComposer(null); setView("collection"); setDiscoveries(await listDiscoveries()); setDiscoveriesLoaded(true); }} />}
     </div>
   );
 }
@@ -886,22 +910,22 @@ function ObservationCard({
 }
 
 function Collection({
-  observations,
+  discoveries,
+  sampleObservations,
+  detail,
+  error,
   onLoad,
   onSelect,
+  onSelectSynthetic,
 }: {
-  observations: NormalizedObservation[];
+  discoveries: Discovery[];
+  sampleObservations: NormalizedObservation[];
+  detail: DiscoveryDetail | null;
+  error: string | null;
   onLoad: () => void;
-  onSelect: (item: NormalizedObservation) => void;
+  onSelect: (discoveryId: string) => void;
+  onSelectSynthetic: (observation: NormalizedObservation) => void;
 }) {
-  const items = [
-    ...new Map(
-      observations
-        .filter((item) => item.model)
-        .map((item) => [item.model, item]),
-    ).values(),
-  ];
-
   return (
     <div className="page">
       <div className="page-heading">
@@ -909,31 +933,32 @@ function Collection({
           <p className="eyebrow">CURATED FIELD NOTES</p>
           <h1>Collection.</h1>
           <p className="lede">
-            A specimen shelf for discoveries to earn their context. This first
-            shelf contains sample material only.
+            A specimen shelf for discoveries to earn their context. Every card
+            below was named by you and is backed by saved real decoder evidence.
           </p>
         </div>
       </div>
-      {items.length ? (
+      {error && <div className="live-error" role="alert"><strong>Collection read failed.</strong><span>{error}</span></div>}
+      {discoveries.length ? (
         <div className="collection-grid">
-          {items.map((item, index) => (
+          {discoveries.map((item) => (
             <button
               className="discovery-card"
-              key={item.model}
-              onClick={() => onSelect(item)}
+              key={item.discoveryId}
+              onClick={() => onSelect(item.discoveryId)}
             >
               <div className="discovery-orbit">
-                <span>SPECIMEN {String(index + 1).padStart(2, "0")}</span>
+                <span>CURATED REAL RECORD</span>
                 <b>✦</b>
               </div>
-              <SourceBadge />
+              <RealDiscoveryBadge />
               <div className="specimen-number">
-                #{String(index + 1).padStart(3, "0")}
+                {item.discoveryId}
               </div>
-              <h2>{item.model}</h2>
-              <p>Fictional fixture entity · not a device identification</p>
+              <h2>{item.title}</h2>
+              <p>{item.evidenceLabel.replaceAll("_", " ")} · user-curated evidence label</p>
               <div className="discovery-meta">
-                <span>1 sample family</span>
+                <span>{item.observationCount} linked real observation{item.observationCount === 1 ? "" : "s"}</span>
                 <span>›</span>
               </div>
             </button>
@@ -942,11 +967,13 @@ function Collection({
       ) : (
         <EmptyState
           title="The collection is waiting"
-          text="Open the sample expedition in Explore to place explicitly synthetic discoveries on this shelf."
-          action="Open Explore"
-          onAction={onLoad}
+          text="No real discoveries have been curated yet. Open a saved Journal observation and name it yourself. Synthetic sample material is intentionally ineligible."
+          action="Open Journal"
+          onAction={() => onLoad()}
         />
       )}
+      {sampleObservations.length > 0 && <section className="sample-gallery" aria-label="Synthetic sample gallery"><div className="section-heading"><div><p className="eyebrow">SYNTHETIC PREVIEW / IN MEMORY</p><h2>Sample Gallery <span className="heading-count">{sampleObservations.length}</span></h2></div><SourceBadge /></div><p className="sample-gallery-note">A read-only specimen preview from the loaded fixture. These records never enter the real Collection and cannot be promoted to saved discoveries.</p><div className="collection-grid">{sampleObservations.map((item) => <button className="discovery-card synthetic-card" key={item.line_number} onClick={() => onSelectSynthetic(item)}><div className="discovery-orbit"><span>FIXTURE LINE {String(item.line_number).padStart(2, "0")}</span><b>◌</b></div><SourceBadge /><div className="specimen-number">SYN-{String(item.line_number).padStart(3, "0")}</div><h2>{item.model ?? "Unlabeled fixture"}</h2><p>Sample-only specimen · no physical identity claim</p><div className="discovery-meta"><span>{Object.keys(item.raw).length} fixture fields</span><span>↗</span></div></button>)}</div></section>}
+      {detail && <section className="journal-sheet discovery-detail" aria-label="Discovery details"><div className="journal-header"><div className="journal-symbol">✦</div><div><RealDiscoveryBadge /><h2>{detail.discovery.title}</h2><p>Stable discovery ID · <code>{detail.discovery.discoveryId}</code> · {detail.discovery.evidenceLabel.replaceAll("_", " ")}</p></div></div>{detail.discovery.note && <div className="journal-note"><span>✎</span><p>{detail.discovery.note}</p></div>}<div className="stats-row"><Stat label="Linked evidence" value={detail.observations.length} /><Stat label="Source" value="rtl_433 / real" /><Stat label="Identity" value="Not inferred" /><Stat label="Stored" value="SQLite" /></div><div className="live-observation-list">{detail.observations.map((observation) => <details className="live-observation" key={observation.observationId}><summary><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>saved raw evidence · {observation.sessionId}</span></summary><div className="live-observation-meta">Source: {observation.sourceKind} · receipt {new Date(observation.receiptTimestampMs).toLocaleString()} · {observation.configuredFrequencyHz / 1_000_000} MHz</div><pre>{observation.rawJson}</pre></details>)}</div></section>}
     </div>
   );
 }
@@ -957,7 +984,9 @@ function Journal({
   loading,
   error,
   detail,
+  selectedRunId,
   onOpenSession,
+  onCreateDiscovery,
   onLoad,
   onLoadEmpty,
 }: {
@@ -966,10 +995,14 @@ function Journal({
   loading: boolean;
   error: string | null;
   detail: JournalSessionDetail | null;
+  selectedRunId: string | null;
   onOpenSession: (runId: string) => void;
+  onCreateDiscovery: (observations: JournalObservation[]) => void;
   onLoad: () => void;
   onLoadEmpty: () => void;
 }) {
+  const [selectedObservationIds, setSelectedObservationIds] = useState<string[]>([]);
+  const selectedObservations = detail?.observations.filter((observation) => selectedObservationIds.includes(observation.observationId)) ?? [];
   return (
     <div className="page">
       <div className="page-heading">
@@ -984,12 +1017,12 @@ function Journal({
       {error && <div className="live-error" role="alert"><strong>Journal read failed.</strong><span>{error} Live session outcomes remain separate from this read failure.</span></div>}
       {loading ? <div className="journal-sheet"><p>Reading the local journal…</p></div> : sessions.length > 0 ? <section className="journal-list" aria-label="Saved real expeditions">
         <div className="section-heading"><div><p className="eyebrow">REAL DECODER / RTL-433</p><h2>Saved expeditions <span className="heading-count">{sessions.length}</span></h2></div></div>
-        {sessions.map((session) => <button className="journal-session-card" key={session.runId} onClick={() => onOpenSession(session.runId)}>
-          <div><strong>{journalOutcomeLabel(session.outcome)}</strong><span>{new Date(session.createdAtMs).toLocaleString()}</span></div>
-          <div><span>{session.receiverSnapshot.usb.product ?? session.receiverSnapshot.name ?? "Receiver descriptor not reported"}</span><span>{session.observationCount} decoded observation{session.observationCount === 1 ? "" : "s"}</span><span>{session.configuredFrequencyHz / 1_000_000} MHz</span></div>
-        </button>)}
+         {sessions.map((session) => <button className={`journal-session-card ${selectedRunId === session.runId ? "selected" : ""}`} key={session.runId} onClick={() => onOpenSession(session.runId)}>
+           <div><strong>{journalOutcomeLabel(session.outcome)}</strong><span>{new Date(session.createdAtMs).toLocaleString()}</span></div>
+           <div><span>{session.receiverSnapshot.usb.product ?? session.receiverSnapshot.name ?? "Receiver descriptor not reported"}</span><span>{session.observationCount} decoded observation{session.observationCount === 1 ? "" : "s"}</span><span>{session.configuredFrequencyHz / 1_000_000} MHz</span></div><code>EXPEDITION ID · {session.runId}</code>
+         </button>)}
       </section> : <div className="journal-sheet"><div className="journal-note"><span>↳</span><p>No saved real expeditions yet. A real session is recorded even when the decoder produces zero valid JSON objects.</p></div></div>}
-      {detail && <section className="journal-sheet" aria-label="Saved expedition details"><div className="journal-header"><div><span className="source-badge"><span className="source-dot" />Real decoder / rtl_433</span><h2>Expedition {detail.session.runId}</h2><p>{journalOutcomeLabel(detail.session.outcome)} · {detail.observations.length} saved observations</p></div></div><div className="stats-row"><Stat label="Decoder" value={`${detail.session.decoderName} ${detail.session.decoderVersion ?? "version unknown"}`} /><Stat label="Receiver" value={detail.session.receiverSnapshot.usb.product ?? "Not reported"} /><Stat label="Diagnostics" value={detail.session.diagnostics.length} warning={detail.session.diagnostics.length > 0} /><Stat label="Persistence" value="SQLite · durable" /></div>{detail.observations.length > 0 ? <div className="live-observation-list">{detail.observations.map((observation) => <details className="live-observation" key={observation.observationId}><summary><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>line {observation.lineNumber} · saved real evidence</span></summary><div className="live-observation-meta">Receipt {new Date(observation.receiptTimestampMs).toLocaleString()} · configured {observation.configuredFrequencyHz / 1_000_000} MHz</div><pre>{observation.rawJson}</pre></details>)}</div> : <div className="live-empty"><strong>Zero decoded observations</strong><span>This is a durable session outcome, not a discovery or a claim that a signal was present or absent.</span></div>}{detail.session.diagnostics.length > 0 && <details className="live-diagnostics" open><summary>Bounded diagnostics</summary>{detail.session.diagnostics.map((diagnostic, index) => <code key={`${diagnostic.recordedAtMs}-${index}`}>{diagnostic.source}: {diagnostic.message}</code>)}</details>}</section>}
+       {detail && <section className="journal-sheet" aria-label="Saved expedition details"><div className="journal-header"><div><span className="source-badge"><span className="source-dot" />Real decoder / rtl_433</span><h2>Expedition {detail.session.runId}</h2><p>{journalOutcomeLabel(detail.session.outcome)} · {detail.observations.length} saved observations</p></div></div><div className="stats-row"><Stat label="Date" value={new Date(detail.session.createdAtMs).toLocaleDateString()} /><Stat label="Duration" value={detail.session.listeningDurationMs === null ? "Unknown" : `${(detail.session.listeningDurationMs / 1000).toFixed(1)} s`} /><Stat label="Decoder" value={`${detail.session.decoderName} ${detail.session.decoderVersion ?? "version unknown"}`} /><Stat label="Identity" value={detail.session.runId} /></div>{detail.observations.length > 0 ? <><div className="journal-selection-toolbar"><span>{selectedObservations.length} selected for one curated discovery</span><button className="secondary-button" disabled={!selectedObservations.length} onClick={() => onCreateDiscovery(selectedObservations)}>Curate selected evidence</button></div><div className="live-observation-list">{detail.observations.map((observation) => <details className="live-observation" key={observation.observationId}><summary><label className="observation-select"><input type="checkbox" checked={selectedObservationIds.includes(observation.observationId)} onChange={(event) => setSelectedObservationIds((current) => event.target.checked ? [...current, observation.observationId] : current.filter((id) => id !== observation.observationId))} onClick={(event) => event.stopPropagation()} />Select</label><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>line {observation.lineNumber} · saved real evidence</span></summary><div className="live-observation-meta">Receipt {new Date(observation.receiptTimestampMs).toLocaleString()} · configured {observation.configuredFrequencyHz / 1_000_000} MHz · source {observation.sourceKind}</div><pre>{observation.rawJson}</pre></details>)}</div></> : <div className="live-empty"><strong>Zero decoded observations</strong><span>This is a durable session outcome, not a discovery or a claim that a signal was present or absent.</span></div>}{detail.session.diagnostics.length > 0 && <details className="live-diagnostics" open><summary>Bounded diagnostics</summary>{detail.session.diagnostics.map((diagnostic, index) => <code key={`${diagnostic.recordedAtMs}-${index}`}>{diagnostic.source}: {diagnostic.message}</code>)}</details>}</section>}
       <section className="journal-sheet">
         <div className="journal-header">
           <div className="journal-symbol">◒</div>
@@ -1057,6 +1090,67 @@ function Stat({
       <strong className={warning ? "warning-text" : ""}>{value}</strong>
     </div>
   );
+}
+
+function DiscoveryComposer({
+  observations,
+  onClose,
+  onCreated,
+}: {
+  observations: JournalObservation[];
+  onClose: () => void;
+  onCreated: () => Promise<void>;
+}) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const [title, setTitle] = useState(observations[0]?.model ?? "Unlabeled observation");
+  const [note, setNote] = useState("");
+  const [label, setLabel] = useState<EvidenceLabel>("unidentified");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButtonRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = closeButtonRef.current?.closest('[role="dialog"]');
+      if (!dialog) return;
+      const focusable = dialog.querySelectorAll<HTMLElement>('button, input, textarea, select, [tabindex]:not([tabindex="-1"])');
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      previousFocusRef.current?.focus();
+    };
+  }, []);
+  const submit = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await createDiscovery({ title, note, evidenceLabel: label, observationIds: observations.map((observation) => observation.observationId) });
+      await onCreated();
+    } catch (caught) {
+      setError(journalErrorMessage(caught));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <div className="detail-backdrop" role="presentation" onClick={onClose}><aside className="detail-sheet composer-sheet" role="dialog" aria-modal="true" aria-labelledby="composer-title" onClick={(event) => event.stopPropagation()}><button ref={closeButtonRef} className="close-button" onClick={onClose} aria-label="Close discovery form">×</button><p className="eyebrow">CURATE REAL EVIDENCE</p><h2 id="composer-title">Add a discovery</h2><p className="detail-lede">This creates a user-curated record. It does not identify a physical device from the decoder fields.</p><label className="form-label">Discovery name<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} /></label><label className="form-label">Field notes<textarea value={note} onChange={(event) => setNote(event.target.value)} maxLength={4000} rows={5} /></label><label className="form-label">Evidence label<select value={label} onChange={(event) => setLabel(event.target.value as EvidenceLabel)}><option value="unidentified">Unidentified</option><option value="candidate">Candidate</option><option value="user_labeled">User labeled</option></select></label><div className="composer-evidence"><RealDiscoveryBadge /><code>{observations.length} saved observation{observations.length === 1 ? "" : "s"} explicitly selected</code></div>{error && <div className="live-error" role="alert">{error}</div>}<button className="primary-button" onClick={() => void submit()} disabled={saving || !title.trim()}>{saving ? "Saving…" : "Save to Collection"}<span>→</span></button></aside></div>;
 }
 
 function EmptyState({

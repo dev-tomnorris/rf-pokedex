@@ -571,6 +571,25 @@ button:focus-visible {
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 15px;
 }
+.sample-gallery {
+  margin-top: 54px;
+  padding-top: 28px;
+  border-top: 1px solid #2d3937;
+}
+.sample-gallery-note {
+  max-width: 680px;
+  margin: -5px 0 18px;
+  color: #84928d;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.synthetic-card {
+  border-color: #4a4a3d;
+  background: linear-gradient(145deg, #292a24, #171d1d);
+}
+.synthetic-card:hover {
+  border-color: #9b9a68;
+}
 .discovery-card {
   border: 1px solid #33433e;
   background: linear-gradient(145deg, #202d2a, #151d1e);
@@ -650,6 +669,11 @@ button:focus-visible {
   border-color: var(--accent);
   outline: none;
 }
+.journal-session-card.selected {
+  border-color: #c2f06b;
+  background: #202d27;
+  box-shadow: inset 3px 0 #c2f06b;
+}
 
 .journal-session-card > div {
   display: flex;
@@ -661,6 +685,30 @@ button:focus-visible {
 .journal-session-card span {
   color: var(--muted);
   font-size: 0.84rem;
+}
+.journal-session-card code {
+  color: #a8bf9d;
+  font: 10px ui-monospace, monospace;
+  letter-spacing: .04em;
+}
+.journal-selection-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px;
+  border-bottom: 1px solid #2f393a;
+  color: #9bae9e;
+  font: 10px ui-monospace, monospace;
+}
+.journal-selection-toolbar .secondary-button { margin: 0; }
+.observation-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 10px;
+  color: #a9c695;
+  font: 10px ui-monospace, monospace;
 }
 .journal-header {
   display: flex;
@@ -753,6 +801,39 @@ button:focus-visible {
   font-size: 11px;
   line-height: 1.6;
 }
+.discovery-detail {
+  margin-top: 24px;
+}
+.form-label {
+  display: grid;
+  gap: 7px;
+  margin-top: 18px;
+  color: #9eafa5;
+  font: 10px ui-monospace, monospace;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+}
+.form-label input,
+.form-label textarea,
+.form-label select {
+  width: 100%;
+  border: 1px solid #3b4b45;
+  border-radius: 5px;
+  padding: 10px;
+  background: #0e1415;
+  color: #dce8dc;
+  font: 12px Inter, sans-serif;
+}
+.form-label textarea { resize: vertical; line-height: 1.5; }
+.composer-evidence {
+  display: grid;
+  gap: 10px;
+  margin-top: 20px;
+  padding: 12px;
+  border: 1px solid #304039;
+  background: #18221e;
+}
+.composer-evidence code { color: #aabd9e; font: 10px ui-monospace, monospace; overflow-wrap: anywhere; }
 .journal-actions {
   display: flex;
   align-items: center;

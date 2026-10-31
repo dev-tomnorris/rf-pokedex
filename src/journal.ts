@@ -47,10 +47,47 @@ export interface JournalSessionDetail {
   observations: JournalObservation[];
 }
 
+export type EvidenceLabel = "unidentified" | "candidate" | "user_labeled";
+
+export interface Discovery {
+  discoveryId: string;
+  title: string;
+  note: string | null;
+  evidenceLabel: EvidenceLabel;
+  createdAtMs: number;
+  updatedAtMs: number;
+  observationCount: number;
+}
+
+export interface DiscoveryDetail {
+  discovery: Discovery;
+  observations: JournalObservation[];
+}
+
 export function listJournalSessions(): Promise<JournalSession[]> {
   return invoke("list_journal_sessions");
 }
 
 export function getJournalSession(runId: string): Promise<JournalSessionDetail | null> {
   return invoke("get_journal_session", { runId });
+}
+
+export function listDiscoveries(): Promise<Discovery[]> {
+  return invoke("list_discoveries");
+}
+
+export function getDiscovery(discoveryId: string): Promise<DiscoveryDetail | null> {
+  return invoke("get_discovery", { discoveryId });
+}
+
+export function createDiscovery(request: { title: string; note?: string; evidenceLabel: EvidenceLabel; observationIds: string[] }): Promise<string> {
+  return invoke("create_discovery", { request });
+}
+
+export function updateDiscovery(discoveryId: string, request: { title: string; note?: string; evidenceLabel: EvidenceLabel; observationIds: string[] }): Promise<void> {
+  return invoke("update_discovery", { discoveryId, request });
+}
+
+export function linkDiscoveryObservations(discoveryId: string, observationIds: string[]): Promise<void> {
+  return invoke("link_discovery_observations", { discoveryId, observationIds });
 }
