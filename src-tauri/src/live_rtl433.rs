@@ -1,6 +1,7 @@
 use crate::receiver_discovery::{
     LibRtlSdrEnumerator, ReceiverDescriptor, ReceiverScan, discover_receivers,
 };
+use crate::receiver_ownership::{ReceiverLease, ReceiverOwnership};
 use crate::storage::JournalStore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -68,6 +69,18 @@ pub struct ExplorationPlan {
     pub sample_rate_hz: Option<u64>,
     pub coverage_kind: String,
     pub coverage_note: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub demodulator: Option<String>,
+    #[serde(default)]
+    pub audio_backend: Option<String>,
+    #[serde(default)]
+    pub audio_format: Option<String>,
+    #[serde(default)]
+    pub audio_rate_hz: Option<u64>,
+    #[serde(default)]
+    pub provenance_note: Option<String>,
 }
 
 fn validate_profile(request: ExplorationProfileRequest) -> Result<ExplorationPlan, LiveError> {
@@ -130,6 +143,12 @@ fn validate_profile(request: ExplorationProfileRequest) -> Result<ExplorationPla
         } else {
             "One configured frequency is selected for the bounded run; decoder liveness does not establish RF reception.".into()
         },
+        mode: None,
+        demodulator: None,
+        audio_backend: None,
+        audio_format: None,
+        audio_rate_hz: None,
+        provenance_note: None,
     })
 }
 
@@ -273,6 +292,7 @@ struct SessionControl {
     cancel: Arc<AtomicBool>,
     channel: Option<Channel<LiveEvent>>,
     started_at: Instant,
+    _lease: ReceiverLease,
 }
 
 struct StreamLine {
@@ -285,6 +305,7 @@ struct StreamLine {
 pub struct DecoderManager {
     session: Arc<Mutex<Option<SessionControl>>>,
     storage: Option<Arc<JournalStore>>,
+    ownership: ReceiverOwnership,
 }
 
 impl Default for DecoderManager {
@@ -304,15 +325,21 @@ impl Default for DecoderManager {
         Self {
             session: Arc::new(Mutex::new(None)),
             storage,
+            ownership: ReceiverOwnership::default(),
         }
     }
 }
 
 impl DecoderManager {
     pub fn with_storage(storage: JournalStore) -> Self {
+        Self::with_storage_and_ownership(storage, ReceiverOwnership::default())
+    }
+
+    pub fn with_storage_and_ownership(storage: JournalStore, ownership: ReceiverOwnership) -> Self {
         Self {
             session: Arc::new(Mutex::new(None)),
             storage: Some(Arc::new(storage)),
+            ownership,
         }
     }
 
@@ -336,6 +363,10 @@ impl DecoderManager {
         if session.is_some() {
             return Err(LiveError::AlreadyRunning);
         }
+        let lease = self
+            .ownership
+            .reserve()
+            .map_err(|message| LiveError::ReceiverBlocked { message })?;
         let (stop_tx, stop_rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         *session = Some(SessionControl {
@@ -344,6 +375,7 @@ impl DecoderManager {
             cancel: cancel.clone(),
             channel,
             started_at,
+            _lease: lease,
         });
         Ok((stop_rx, cancel))
     }

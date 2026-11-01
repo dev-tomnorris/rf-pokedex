@@ -1,6 +1,8 @@
 mod live_rtl433;
 mod receiver_discovery;
+mod receiver_ownership;
 mod storage;
+mod weather_radio;
 
 use tauri::Manager;
 
@@ -21,7 +23,15 @@ pub fn run() {
             let journal =
                 storage::JournalStore::open(journal_path).map_err(std::io::Error::other)?;
             app.manage(journal.clone());
-            app.manage(live_rtl433::DecoderManager::with_storage(journal));
+            let ownership = receiver_ownership::ReceiverOwnership::default();
+            app.manage(ownership.clone());
+            app.manage(live_rtl433::DecoderManager::with_storage_and_ownership(
+                journal.clone(),
+                ownership.clone(),
+            ));
+            app.manage(
+                weather_radio::WeatherRadioManager::with_storage_and_ownership(journal, ownership),
+            );
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -36,6 +46,9 @@ pub fn run() {
             live_rtl433::start_live_expedition,
             live_rtl433::preview_exploration_plan,
             live_rtl433::stop_live_expedition,
+            weather_radio::start_weather_radio,
+            weather_radio::stop_weather_radio,
+            weather_radio::get_weather_radio_status,
             storage::list_journal_sessions,
             storage::get_journal_session,
             storage::list_discoveries,
@@ -48,6 +61,7 @@ pub fn run() {
         .expect("error while building tauri application");
     app.run(|app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            weather_radio::shutdown(&app.state::<weather_radio::WeatherRadioManager>());
             live_rtl433::shutdown(&app.state::<live_rtl433::DecoderManager>());
         }
     });

@@ -24,12 +24,13 @@ Sequential hopping is not simultaneous observation: while the receiver dwells on
 
 ## NOAA-first near-term integration decision (Task 006)
 
-After the running Task 005 Wireless Sensor profile work is independently reviewed, prioritize **audible NOAA NFM reception inside RF Pokédex** before the offline Laboratory. The previously heard 162.450 MHz broadcast provides a realistic receiver/antenna validation target, but audio under RF Pokédex control has **not** yet been established.
+Task 006 now has verified audible NOAA NFM reception inside RF Pokédex at 162.450 MHz, with Stop and Journal persistence validated. The integration does not claim an RF input sample rate; it records the configured 24 kHz `rtl_fm` demodulated PCM output rate separately.
 
 - SDR++ proves the hardware and external workflow can receive the station; **it is not automatically our NFM/audio backend**. Do not assume its RigCTL control yields an audio stream or that GUI automation is an appropriate dependency.
+- Task 006 uses the installed `rtl_fm` -> raw signed 16-bit PCM -> `pw-play`/PipeWire path after local help/version probes. The verified `-s 24000` value is the demodulated audio output rate; the internal RF input sampling rate remains unknown in this integration.
 - Task 006 must **verify the installed local SDR/NFM demodulator and audio output path** before choosing how to supervise it from Tauri/Rust. A small feasibility slice is acceptable if necessary; do not silently add an untested audio library or process chain.
 - Receiver ownership must remain exclusive across `rtl_433`, SDR++, and whichever audio backend is selected. Capturing speech is not a sensor JSON decode. Store actual operating settings and session outcomes without fabricating measurements, decoded alerts or an I/Q recording.
-- First acceptance: **hear real audio at the known channel, through an RF Pokédex-controlled session, with functioning Stop and persisted Journal history.** Scanning all seven channels, saving audio, SAME alert decoding and richer telemetry are optional follow-up capabilities, not reasons to delay the first usable listening experience.
+- First acceptance is met: **real audio was heard at the known channel through an RF Pokédex-controlled session, with functioning Stop and persisted Journal history.** Scanning all seven channels, saving audio, SAME alert decoding and richer telemetry remain optional follow-up capabilities.
 - **Task 007**, after NOAA, introduces offline I/Q and numerical FFT/waterfall tests. The long-term receiver/data boundary remains unchanged.
 
 ## SDR++ is not the same as SatDump

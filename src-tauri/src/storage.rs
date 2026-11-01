@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -154,6 +154,12 @@ impl JournalStore {
             sample_rate_hz: None,
             coverage_kind: "fixed".into(),
             coverage_note: "One configured frequency is selected for the bounded run; decoder liveness does not establish RF reception.".into(),
+            mode: None,
+            demodulator: None,
+            audio_backend: None,
+            audio_format: None,
+            audio_rate_hz: None,
+            provenance_note: None,
         };
         self.create_session_with_plan(run_id, receiver, created_at_ms, &plan)
     }
@@ -165,8 +171,6 @@ impl JournalStore {
         created_at_ms: i64,
         plan: &ExplorationPlan,
     ) -> Result<(), String> {
-        let receiver_json = serde_json::to_string(receiver)
-            .map_err(|error| format!("could not encode receiver snapshot: {error}"))?;
         let requested_profile = serde_json::to_string(&ExplorationProfileRequest {
             profile_id: plan.profile_id.clone(),
             duration_seconds: Some(plan.duration_seconds),
@@ -174,13 +178,49 @@ impl JournalStore {
             sample_rate_hz: plan.sample_rate_hz,
         })
         .map_err(|error| format!("could not encode requested profile: {error}"))?;
-        let effective_plan = serde_json::to_string(plan)
+        self.create_session_with_metadata(
+            run_id,
+            "rtl_433_live",
+            "rtl_433",
+            receiver,
+            created_at_ms,
+            plan.frequencies_hz[0],
+            plan.duration_seconds,
+            &serde_json::from_str(&requested_profile)
+                .map_err(|error| format!("could not decode requested profile: {error}"))?,
+            &serde_json::to_value(plan)
+                .map_err(|error| format!("could not encode effective plan: {error}"))?,
+        )
+    }
+
+    pub fn create_session_with_metadata(
+        &self,
+        run_id: &str,
+        source_kind: &str,
+        decoder_name: &str,
+        receiver: &ReceiverDescriptor,
+        created_at_ms: i64,
+        configured_frequency_hz: u64,
+        max_duration_seconds: u64,
+        requested_profile: &serde_json::Value,
+        effective_plan: &serde_json::Value,
+    ) -> Result<(), String> {
+        if !matches!(source_kind, "rtl_433_live" | "weather_radio_live") {
+            return Err(format!("unsupported journal source kind: {source_kind}"));
+        }
+        let receiver_json = serde_json::to_string(receiver)
+            .map_err(|error| format!("could not encode receiver snapshot: {error}"))?;
+        let plan: ExplorationPlan = serde_json::from_value(effective_plan.clone())
+            .map_err(|error| format!("could not decode effective plan: {error}"))?;
+        let requested_profile = serde_json::to_string(requested_profile)
+            .map_err(|error| format!("could not encode requested profile: {error}"))?;
+        let effective_plan = serde_json::to_string(effective_plan)
             .map_err(|error| format!("could not encode effective plan: {error}"))?;
         let frequencies_json = serde_json::to_string(&plan.frequencies_hz)
             .map_err(|error| format!("could not encode configured frequencies: {error}"))?;
         self.with_connection(|connection| connection.execute(
-            "INSERT INTO sessions (run_id, source_kind, created_at_ms, decoder_name, configured_frequency_hz, max_duration_seconds, receiver_snapshot_json, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json) VALUES (?1, 'rtl_433_live', ?2, 'rtl_433', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![run_id, created_at_ms, plan.frequencies_hz[0] as i64, plan.duration_seconds as i64, receiver_json, plan.profile_id, plan.profile_version as i64, frequencies_json, plan.hopping as i64, plan.dwell_seconds.map(|value| value as i64), plan.sample_rate_hz.map(|value| value as i64), plan.coverage_kind, plan.coverage_note, requested_profile, effective_plan],
+            "INSERT INTO sessions (run_id, source_kind, created_at_ms, decoder_name, configured_frequency_hz, max_duration_seconds, receiver_snapshot_json, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![run_id, source_kind, created_at_ms, decoder_name, configured_frequency_hz as i64, max_duration_seconds as i64, receiver_json, plan.profile_id, plan.profile_version as i64, frequencies_json, plan.hopping as i64, plan.dwell_seconds.map(|value| value as i64), plan.sample_rate_hz.map(|value| value as i64), plan.coverage_kind, plan.coverage_note, requested_profile, effective_plan],
         ).map(|_| ()).map_err(db_error))
     }
 
@@ -480,7 +520,7 @@ fn migrate(connection: &Connection) -> Result<(), String> {
     }
     if version == 0 {
         let transaction = connection.unchecked_transaction().map_err(db_error)?;
-        transaction.execute_batch("CREATE TABLE sessions (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0); CREATE TABLE observations (observation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, line_number INTEGER NOT NULL, raw_json TEXT NOT NULL, fields_json TEXT NOT NULL, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), receipt_timestamp_ms INTEGER NOT NULL, decoder_timestamp_json TEXT, model TEXT, protocol_json TEXT, configured_frequency_hz INTEGER NOT NULL, reported_frequency_json TEXT, reported_rssi_json TEXT, reported_snr_json TEXT, UNIQUE(session_id, line_number)); CREATE TABLE session_diagnostics (diagnostic_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, source TEXT NOT NULL, message TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL); CREATE INDEX sessions_recent ON sessions(created_at_ms DESC); CREATE INDEX observations_session ON observations(session_id, line_number); CREATE INDEX diagnostics_session ON session_diagnostics(session_id, diagnostic_id); PRAGMA user_version = 1;").map_err(db_error)?;
+        transaction.execute_batch("CREATE TABLE sessions (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live')), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0); CREATE TABLE observations (observation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, line_number INTEGER NOT NULL, raw_json TEXT NOT NULL, fields_json TEXT NOT NULL, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), receipt_timestamp_ms INTEGER NOT NULL, decoder_timestamp_json TEXT, model TEXT, protocol_json TEXT, configured_frequency_hz INTEGER NOT NULL, reported_frequency_json TEXT, reported_rssi_json TEXT, reported_snr_json TEXT, UNIQUE(session_id, line_number)); CREATE TABLE session_diagnostics (diagnostic_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, source TEXT NOT NULL, message TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL); CREATE INDEX sessions_recent ON sessions(created_at_ms DESC); CREATE INDEX observations_session ON observations(session_id, line_number); CREATE INDEX diagnostics_session ON session_diagnostics(session_id, diagnostic_id); PRAGMA user_version = 1;").map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
     }
     if version < 2 {
@@ -571,6 +611,31 @@ fn migrate(connection: &Connection) -> Result<(), String> {
             )
             .map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
+    }
+    if version < 5 {
+        connection
+            .pragma_update(None, "foreign_keys", "OFF")
+            .map_err(db_error)?;
+        connection
+            .pragma_update(None, "legacy_alter_table", "ON")
+            .map_err(db_error)?;
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        transaction.execute_batch(
+            "DROP INDEX IF EXISTS sessions_recent;
+             ALTER TABLE sessions RENAME TO sessions_v4;
+             CREATE TABLE sessions (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live')), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, profile_id TEXT NOT NULL, profile_version INTEGER NOT NULL, configured_frequencies_json TEXT NOT NULL, hopping INTEGER NOT NULL, dwell_seconds INTEGER, sample_rate_hz INTEGER, coverage_kind TEXT NOT NULL, coverage_note TEXT NOT NULL, requested_profile_json TEXT NOT NULL, effective_plan_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO sessions SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json, outcome, exit_code, observation_count FROM sessions_v4;
+             DROP TABLE sessions_v4;
+             CREATE INDEX sessions_recent ON sessions(created_at_ms DESC);
+             PRAGMA user_version = 5;",
+        ).map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .map_err(db_error)?;
+        connection
+            .pragma_update(None, "legacy_alter_table", "OFF")
+            .map_err(db_error)?;
     }
     Ok(())
 }
@@ -797,6 +862,53 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].observation_count, 0);
         assert_eq!(sessions[0].outcome.as_deref(), Some("ended"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn weather_radio_session_persists_without_creating_sensor_observations() {
+        let path = temp_path("weather-radio");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let plan = serde_json::json!({
+            "engine": "rtl-sdr-tools",
+            "profileId": "weather_radio_162450000",
+            "profileVersion": 1,
+            "frequenciesHz": [162450000],
+            "hopping": false,
+            "dwellSeconds": null,
+            "sampleRateHz": null,
+            "coverageKind": "fixed",
+            "coverageNote": "audio process liveness does not establish audible reception",
+            "durationSeconds": 20
+        });
+        store
+            .create_session_with_metadata(
+                "weather-run",
+                "weather_radio_live",
+                "rtl_fm + pw-play",
+                &receiver(),
+                10,
+                162450000,
+                20,
+                &serde_json::json!({"profileId":"weather_radio_162450000"}),
+                &plan,
+            )
+            .unwrap();
+        store
+            .finish_session(
+                "weather-run",
+                "stopped",
+                Some(0),
+                30,
+                &["audio_status=not_confirmed".into()],
+            )
+            .unwrap();
+        let session = store.get_session("weather-run").unwrap().unwrap().session;
+        assert_eq!(session.source_kind, "weather_radio_live");
+        assert_eq!(session.configured_frequency_hz, 162450000);
+        assert_eq!(session.decoder_name, "rtl_fm + pw-play");
+        assert_eq!(session.observation_count, 0);
+        assert_eq!(session.outcome.as_deref(), Some("stopped"));
         let _ = fs::remove_file(path);
     }
 
@@ -1032,6 +1144,12 @@ mod tests {
             sample_rate_hz: Some(250_000),
             coverage_kind: "sequential_hop".into(),
             coverage_note: "one frequency at a time".into(),
+            mode: None,
+            demodulator: None,
+            audio_backend: None,
+            audio_format: None,
+            audio_rate_hz: None,
+            provenance_note: None,
         };
         store
             .create_session_with_plan("run-hop", &receiver(), 10, &plan)
@@ -1070,6 +1188,12 @@ mod tests {
             sample_rate_hz: Some(250_000),
             coverage_kind: "sequential_hop".into(),
             coverage_note: "one frequency at a time".into(),
+            mode: None,
+            demodulator: None,
+            audio_backend: None,
+            audio_format: None,
+            audio_rate_hz: None,
+            provenance_note: None,
         };
         store
             .create_session_with_plan("run-frequency", &receiver(), 10, &plan)

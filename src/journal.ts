@@ -10,7 +10,7 @@ export interface JournalDiagnostic {
 
 export interface JournalSession {
   runId: string;
-  sourceKind: "rtl_433_live";
+  sourceKind: "rtl_433_live" | "weather_radio_live";
   createdAtMs: number;
   startedAtMs: number | null;
   endedAtMs: number | null;

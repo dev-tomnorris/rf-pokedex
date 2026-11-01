@@ -21,6 +21,12 @@ export interface ExplorationPlan {
   sampleRateHz: number | null;
   coverageKind: "fixed" | "sequential_hop";
   coverageNote: string;
+  mode?: string | null;
+  demodulator?: string | null;
+  audioBackend?: string | null;
+  audioFormat?: string | null;
+  audioRateHz?: number | null;
+  provenanceNote?: string | null;
 }
 
 export interface LiveObservation {

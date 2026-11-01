@@ -26,7 +26,7 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 **Collection:** curate a specimen only from an actually saved, real decoder observation. The real Collection can be empty. Explicitly synthetic sample expedition data appear in a **separate read-only Sample Gallery**; they cannot be promoted into a real discovery.
 
-**Not yet available:** automatic band survey, manual voice reception, NOAA/FM audio, SatDump orchestration, real FFT/waterfall, I/Q analysis, ML or AI guide.
+**Not yet available:** automatic band survey, FM broadcast audio, SatDump orchestration, real FFT/waterfall, I/Q analysis, ML or AI guide. NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
 
 ## Example future expeditions
 
@@ -40,15 +40,15 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 ### B. NOAA Weather Radio (next real-use milestone: Task 006)
 
-**First-session goal:** Hear a real broadcast **inside RF Pokédex**, not just see an active decoder process. This will be our first intentionally prioritized audible expedition after Task 005. Task 005 remains a Wireless Sensor-only implementation; NOAA is not available yet.
+**First-session goal:** Hear a real broadcast **inside RF Pokédex**, not just see an active audio process. The Weather Radio mode exposes the verified 162.450 MHz NFM plan and persists attempts. A real audible session has now been verified; future sessions still distinguish process status from user-confirmed reception.
 
 1. Select **Weather Radio** and the available XTR RTL-SDR receiver. First milestone defaults to the previously heard **162.450 MHz** local broadcast, with transparent frequency and NFM mode settings.
 2. Press **Listen**. RF Pokédex starts a verified, bounded NFM demodulation/audio path and sends real received audio to an explicitly selected or documented playback path. Show listening/starting/error/stop status accurately; voice audio is **not** `rtl_433` sensor JSON.
 3. Adjust only the supported controls, inspect settings and diagnostics, and stop/release the receiver. If SDR++ or another program owns it, release it first.
 4. Inspect the Journal record: receiver, exact frequency, demodulation mode, backend/tool version when known, elapsed time and meaningful outcome. A voice reception does not automatically create a curated Wireless Sensor discovery.
-5. **Later enhancement, not the first gate:** select/check the seven standard NOAA channels (162.400, .425, .450, .475, .500, .525 and .550 MHz), optional bounded audio recording and potential SAME-alert decoding. Do not claim all channels were monitored continuously.
+5. **Later enhancement:** select/check the seven standard NOAA channels (162.400, .425, .450, .475, .500, .525 and .550 MHz), optional bounded audio recording and potential SAME-alert decoding. Do not claim all channels were monitored continuously.
 
-**Important:** Prior external SDR++ reception of 162.450 MHz makes this a practical hardware test target, **not a guarantee of reception on every attempt**. Successful NOAA reception in RF Pokédex has not happened yet; the backend and audio plumbing must be verified first.
+**Important:** A successful 162.450 MHz reception in RF Pokédex is evidence for that controlled session, **not a guarantee of reception on every attempt**. Process liveness alone still does not prove that speech was heard.
 
 ### Spectrum Laboratory follows NOAA (Task 007)
 

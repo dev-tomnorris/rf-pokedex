@@ -5,7 +5,7 @@
 **Stack:** Tauri 2 + Rust + React + TypeScript; SQLite Journal/Collection already implemented.
 **Delivery:** Bounded tasks through OpenCode, independently reviewed and human-gated commits.
 
-**Sequencing decision (2026-10-31):** Keep Task 005 unchanged while implementation is in progress. After Task 005 review, **Task 006 prioritizes a real NOAA Weather Radio listening experience** and **Task 007 becomes the offline Spectrum Laboratory**. Tasks 008–012 and the seven ML/AI research goals are unchanged. This is an order-of-value decision, not a statement that NOAA reception already works inside RF Pokédex.
+**Sequencing decision (2026-10-31):** Keep Task 005 unchanged while implementation is in progress. Task 006 delivered a real NOAA Weather Radio listening experience, and **Task 007 is the offline Spectrum Laboratory**. Tasks 008–012 and the seven ML/AI research goals are unchanged.
 
 > **North star:** RF Pokédex is an **evidence-first RF discovery and experimentation platform** that combines approachable guided exploration, genuine manual controls, reproducible signal investigation, a curated scientific journal/collection and progressively validated ML/AI capabilities. It is **not** just a prettier SDR++ or SatDump viewer.
 
@@ -46,7 +46,7 @@ Modes determine **which engine and interpretation** is suitable; frequency alone
 | Guided mode | Tuning/coverage behavior | Engine | Availability |
 |---|---|---|---|
 | **Wireless Sensors** | Explicit 433.92 MHz, 315 MHz; optional sequential frequency hopping with dwell and gaps | `rtl_433` | Task 005 profiles implemented; no blanket spectrum survey |
-| **NOAA Weather Radio** | Survey seven known weather channels, then select/listen with NFM demodulation | Future narrowband-FM receiver/audio path | **Next after Task 005: Task 006**; 162.450 MHz heard previously in SDR++ (not yet inside RF Pokédex) |
+| **NOAA Weather Radio** | Select/listen to one known channel with NFM demodulation; broader survey later | `rtl_fm` plus PipeWire | **Task 006 implemented and hardware-accepted** at 162.450 MHz; seven-channel survey remains future work |
 | **FM Broadcast** | Survey candidate stations across 88–108 MHz, tune, demodulate WFM audio | Future broadcast-FM receiver/audio | Planned separate mode; no task fixed |
 | **Weather Satellites** | Choose satellite, frequency, predicted pass and pipeline; focused reception rather than blind sweep | SatDump | Tasks 008–010; live milestone depends on antenna/suitable pass |
 | **Unknown Signals** | Sweep specified windows and save actual measured spectral activity, perhaps selected I/Q | Native acquisition + DSP | Task 007/offline analysis and later live-acquisition work; **not** possible from `rtl_433` JSON alone |
@@ -71,14 +71,14 @@ This baseline derives from the completed Task 001–004B reports and UI validati
 
 ## 5. Next bounded task roadmap (005–012) — NOAA listening first
 
-Milestones are ordered by **first useful field experience and then scientific capability**, not deadlines. Separate real-hardware validation from deterministic offline tests. We deliberately moved NOAA Weather Radio **ahead of** offline I/Q analysis: its broadcast was already received using SDR++, making it our best near-term end-to-end listening target. This does **not** make native audio demodulation trivial; investigate the installed backend and split Task 006 if the verification spike requires it. The sequence may also adapt to an available satellite pass or antenna without compromising evidence requirements.
+Milestones are ordered by **first useful field experience and then scientific capability**, not deadlines. Separate real-hardware validation from deterministic offline tests. NOAA Weather Radio was completed ahead of offline I/Q analysis; the first controlled 162.450 MHz audio session was heard and persisted under RF Pokédex supervision. The sequence may also adapt to an available satellite pass or antenna without compromising evidence requirements.
 
 **Task 005 remains in progress and unchanged.** Do not insert new NOAA work or task-number edits into the running Task 005 scope. Approve/commit 005 separately before implementing 006.
 
 | Task | User-visible deliverable | Engine/data requirement | Acceptance gate / intentional exclusions |
 |---|---|---|---|
 | **005 — Exploration Profiles** | Guided Wireless Sensors choice; verified 433.92/315 MHz presets; supported advanced controls; honest sequential hopping/dwell and effective settings in Journal | Existing `rtl_433` Rust manager and SQLite | Reproducible tests for validation/profile-to-CLI mapping, hop coverage, safe changes; hardware test optional depending on antenna. **No generic sweep, NOAA audio, SatDump or ML** |
-| **006 — NOAA Weather Radio (first audible field expedition)** | Select Weather Radio, tune **162.450 MHz** on the validated XTR receiver, hear genuine NOAA NFM audio within a controlled RF Pokédex expedition, stop cleanly and inspect saved Journal metadata | Verify a usable local NFM demodulation + audio path; reuse receiver ownership/supervision and SQLite contracts from 005 | **Primary gate: audible live radio under RF Pokédex control**, explicit actual settings and start/stop/outcome. No simulated success, generic channel sweep, EAS/SAME decoder or `rtl_433` misuse. If necessary split 006 into a backend feasibility slice and UI integration rather than fake acceptance |
+| **006 — NOAA Weather Radio (first audible field expedition)** | Select Weather Radio, tune **162.450 MHz** on the validated XTR receiver, hear genuine NOAA NFM audio within a controlled RF Pokédex expedition, stop cleanly and inspect saved Journal metadata | Verified local NFM demodulation + audio path; receiver ownership/supervision and SQLite contracts from 005 | **Hardware gate passed:** audible live radio under RF Pokédex control, explicit settings, clean Stop and persisted outcome. No simulated success, generic channel sweep, EAS/SAME decoder or `rtl_433` misuse |
 | **007 — Spectrum Laboratory (offline foundation)** | Import compatible I/Q recordings, display **measured** FFT and waterfall, compare features, bookmark captures | Files with known I/Q format and metadata; deterministic DSP | Known-tone FFT-bin tests, correct units/normalization, replay and resource bounds; first reusable capture evidence for future ML. **Not a live SDR++ replacement** |
 | **008 — SatDump Artifact Import** | Browse authentic satellite products and incomplete pass histories | Real SatDump output examples / versions | Offline import works with verified formats, products remain authentic; no live image claim |
 | **009 — Headless SatDump Offline Processing** | Choose a supported recording/pipeline from RF Pokédex and run SatDump CLI under supervision | Installed SatDump CLI, documented pipelines and inputs | Outputs/logs trace to exact version/command/input; failure/stop/recovery tests |
@@ -162,7 +162,7 @@ Every milestone report separates **implemented**, **unit-tested**, **offline-int
 
 ## 10. Hardware/testing realities and prioritization
 
-- Current observed Nooelec **SMArt XTR v5 / E4000** receiver has been used for SDR++ FM and NOAA reception externally; RF Pokédex currently has `rtl_433` integration only.
+- Current observed Nooelec **SMArt XTR v5 / E4000** receiver has been used for SDR++ FM and NOAA reception externally; RF Pokédex now also has a verified single-channel `rtl_fm` Weather Radio integration.
 - Second **SMArt v5 / R820T** exists but has been unreliable; do not claim both are always present or distinguishable by serial without tests.
 - Antennas at hand are not optimized for every band. The planned 137 MHz QFH is for future Meteor/NOAA-type satellite experiments; it is not necessary for SQLite, offline DSP, SatDump import/offline processing or UI development.
 - Meteor M2-4 imagery reception has not yet succeeded. Earlier passes produced empty `.cadu` / minimal products; failed passes are useful evidence.

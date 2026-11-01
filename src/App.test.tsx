@@ -79,6 +79,25 @@ describe("observation detail dialog", () => {
 });
 
 describe("receiver scan panel", () => {
+  it("offers the verified NOAA Weather Radio mode without claiming audibility", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("Weather Radio")) as HTMLSelectElement | undefined;
+    expect(mode).toBeTruthy();
+    act(() => {
+      if (mode) {
+        mode.value = "weather";
+        mode.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    expect(container.textContent).toContain("NOAA Weather Radio");
+    expect(container.textContent).toContain("162.450 MHz");
+    expect(container.textContent).toContain("Audio status");
+  });
+
   it("renders multiple observed receivers, warns on duplicate serials, and clears selection on refresh", async () => {
     invokeMock.mockResolvedValueOnce({
       receivers: [
@@ -258,7 +277,7 @@ describe("receiver scan panel", () => {
       await Promise.resolve();
     });
     expect(channel).toBeTruthy();
-    expect(container.querySelectorAll(".live-field select:disabled")).toHaveLength(2);
+    expect(container.querySelectorAll(".live-field select:disabled")).toHaveLength(3);
     expect(container.querySelectorAll(".live-field input:disabled")).toHaveLength(1);
   });
 
