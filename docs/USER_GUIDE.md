@@ -26,7 +26,7 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 **Collection:** curate a specimen only from an actually saved, real decoder observation. The real Collection can be empty. Explicitly synthetic sample expedition data appear in a **separate read-only Sample Gallery**; they cannot be promoted into a real discovery.
 
-**Not yet available:** automatic band survey, FM broadcast audio, SatDump orchestration, real FFT/waterfall, I/Q analysis, ML or AI guide. NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
+**Not yet available:** automatic band survey, FM broadcast audio, SatDump orchestration, ML or AI guide. The offline Laboratory now accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; it does not acquire live I/Q. NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
 
 ## Example future expeditions
 
@@ -50,9 +50,9 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 **Important:** A successful 162.450 MHz reception in RF Pokédex is evidence for that controlled session, **not a guarantee of reception on every attempt**. Process liveness alone still does not prove that speech was heard.
 
-### Spectrum Laboratory follows NOAA (Task 007)
+### Spectrum Laboratory (Task 007)
 
-Once we have a real listening experience, the next dedicated task is **offline I/Q investigation**: import a documented sample file, inspect a *measured* FFT/waterfall, replay signal analysis and preserve evidence suitable for future ML. Laboratory is distinct from receiving/playing NOAA audio and won't claim to measure live RF without actual I/Q input.
+The Laboratory is the accepted offline I/Q investigation workspace: import a documented SigMF recording or explicitly configured raw `cu8`/`cf32_le` file, inspect a *measured* FFT/waterfall, replay signal analysis and preserve evidence suitable for future ML. It is distinct from receiving/playing NOAA audio and does not acquire live RF. Task 007 was hardware-accepted with an authentic 1-second Nooelec SMArt XTR v5 `cu8` capture at 1,024,000 samples/second; the measured +100,000 Hz peak was consistent with the declared 162.350 MHz tuned center.
 
 ### C. Satellite pass (planned Orbital/SatDump)
 

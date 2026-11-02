@@ -2,6 +2,7 @@ use crate::live_rtl433::{
     ExplorationPlan, ExplorationProfileRequest, LiveObservation, MAX_DURATION_SECONDS,
 };
 use crate::receiver_discovery::ReceiverDescriptor;
+use crate::spectrum_lab::LabCapture;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 8;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -302,6 +303,65 @@ impl JournalStore {
             let observations = statement.query_map(params![run_id], observation_from_row).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?;
             Ok(Some(JournalSessionDetail { session, observations }))
         })
+    }
+
+    pub fn lab_capture_path(&self, capture_id: &str) -> Result<PathBuf, String> {
+        if capture_id.is_empty()
+            || capture_id.contains('/')
+            || capture_id.contains('\\')
+            || capture_id.contains("..")
+        {
+            return Err("invalid laboratory capture id".into());
+        }
+        let directory = self
+            .path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("lab-captures");
+        fs::create_dir_all(&directory)
+            .map_err(|e| format!("could not create laboratory capture directory: {e}"))?;
+        Ok(directory.join(format!("{capture_id}.iq")))
+    }
+
+    pub fn insert_lab_capture(&self, capture: &LabCapture) -> Result<(), String> {
+        let corrections =
+            serde_json::to_string(&capture.parameter_corrections).map_err(|e| e.to_string())?;
+        self.with_connection(|connection| connection.execute("INSERT INTO lab_captures (capture_id,interpretation_key,title,source_kind,source_name,data_sha256,data_bytes,datatype,sample_rate_hz,center_frequency_hz,sample_count,duration_seconds,notes,imported_at_ms,integrity,parameter_corrections) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)", params![capture.capture_id, capture.interpretation_key, capture.title, capture.source_kind, capture.source_name, capture.data_sha256, capture.data_bytes as i64, capture.datatype, capture.sample_rate_hz, capture.center_frequency_hz, capture.sample_count as i64, capture.duration_seconds, capture.notes, capture.imported_at_ms, capture.integrity, corrections]).map(|_| ()).map_err(db_error))
+    }
+    pub fn update_lab_capture(&self, capture: &LabCapture) -> Result<(), String> {
+        self.with_connection(|connection| {
+            let updated = connection
+                .execute(
+                    "UPDATE lab_captures SET title = ?2, notes = ?3 WHERE capture_id = ?1",
+                    params![capture.capture_id, capture.title, capture.notes],
+                )
+                .map_err(db_error)?;
+            if updated != 1 {
+                return Err("Recording reference was not found.".into());
+            }
+            Ok(())
+        })
+    }
+    pub fn get_lab_capture(&self, id: &str) -> Result<Option<LabCapture>, String> {
+        self.with_connection(|connection| connection.query_row("SELECT capture_id,interpretation_key,title,source_kind,source_name,data_sha256,data_bytes,datatype,sample_rate_hz,center_frequency_hz,sample_count,duration_seconds,notes,imported_at_ms,integrity,parameter_corrections FROM lab_captures WHERE capture_id = ?1", params![id], lab_capture_from_row).optional().map_err(db_error))
+    }
+    pub fn list_lab_captures(&self) -> Result<Vec<LabCapture>, String> {
+        self.with_connection(|connection| { let mut statement = connection.prepare("SELECT capture_id,interpretation_key,title,source_kind,source_name,data_sha256,data_bytes,datatype,sample_rate_hz,center_frequency_hz,sample_count,duration_seconds,notes,imported_at_ms,integrity,parameter_corrections FROM lab_captures ORDER BY imported_at_ms DESC").map_err(db_error)?; statement.query_map([], lab_capture_from_row).map_err(db_error)?.map(|row| row.map_err(db_error)).collect() })
+    }
+    pub fn save_lab_notes(&self, id: &str, title: &str, notes: &str) -> Result<LabCapture, String> {
+        if title.trim().is_empty() || title.len() > 160 {
+            return Err("Laboratory title must be between 1 and 160 characters.".into());
+        }
+        if notes.len() > 4000 {
+            return Err("Laboratory notes must be at most 4000 characters.".into());
+        }
+        self.with_connection(|connection| { let updated = connection.execute("UPDATE lab_captures SET title = ?2, notes = ?3 WHERE capture_id = ?1", params![id, title.trim(), notes]) .map_err(db_error)?; if updated != 1 { return Err("Recording reference was not found.".into()); } connection.query_row("SELECT capture_id,interpretation_key,title,source_kind,source_name,data_sha256,data_bytes,datatype,sample_rate_hz,center_frequency_hz,sample_count,duration_seconds,notes,imported_at_ms,integrity,parameter_corrections FROM lab_captures WHERE capture_id = ?1", params![id], lab_capture_from_row).map_err(db_error) })
+    }
+
+    pub fn update_lab_capture_parameters(&self, capture: &LabCapture) -> Result<(), String> {
+        let corrections =
+            serde_json::to_string(&capture.parameter_corrections).map_err(|e| e.to_string())?;
+        self.with_connection(|connection| connection.execute("UPDATE lab_captures SET sample_rate_hz = ?2, center_frequency_hz = ?3, duration_seconds = ?4, parameter_corrections = ?5 WHERE capture_id = ?1", params![capture.capture_id, capture.sample_rate_hz, capture.center_frequency_hz, capture.duration_seconds, corrections]).map(|_| ()).map_err(db_error))
     }
 
     pub fn list_discoveries(&self) -> Result<Vec<Discovery>, String> {
@@ -637,7 +697,87 @@ fn migrate(connection: &Connection) -> Result<(), String> {
             .pragma_update(None, "legacy_alter_table", "OFF")
             .map_err(db_error)?;
     }
+    if version < 6 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        transaction
+            .execute_batch("CREATE TABLE IF NOT EXISTS lab_captures (capture_id TEXT PRIMARY KEY, title TEXT NOT NULL, source_kind TEXT NOT NULL CHECK (source_kind IN ('imported_real_user_declared','generated_synthetic_fixture')), source_name TEXT NOT NULL, data_sha256 TEXT NOT NULL, data_bytes INTEGER NOT NULL, datatype TEXT NOT NULL, sample_rate_hz REAL NOT NULL, center_frequency_hz REAL, sample_count INTEGER NOT NULL, duration_seconds REAL NOT NULL, notes TEXT NOT NULL DEFAULT '', imported_at_ms INTEGER NOT NULL, integrity TEXT NOT NULL); CREATE INDEX IF NOT EXISTS lab_captures_recent ON lab_captures(imported_at_ms DESC); PRAGMA user_version = 6;")
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    if version < 7 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        let exists: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('lab_captures') WHERE name = 'interpretation_key'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        if exists == 0 {
+            transaction
+                .execute(
+                    "ALTER TABLE lab_captures ADD COLUMN interpretation_key TEXT NOT NULL DEFAULT ''",
+                    [],
+                )
+                .map_err(db_error)?;
+        }
+        transaction
+            .execute(
+                "UPDATE lab_captures SET interpretation_key = capture_id WHERE interpretation_key = ''",
+                [],
+            )
+            .map_err(db_error)?;
+        transaction
+            .execute_batch(
+                "CREATE INDEX IF NOT EXISTS lab_captures_interpretation ON lab_captures(interpretation_key); PRAGMA user_version = 7;",
+            )
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    if version < 8 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        let exists: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('lab_captures') WHERE name = 'parameter_corrections'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        if exists == 0 {
+            transaction
+                .execute(
+                    "ALTER TABLE lab_captures ADD COLUMN parameter_corrections TEXT NOT NULL DEFAULT '[]'",
+                    [],
+                )
+                .map_err(db_error)?;
+        }
+        transaction
+            .execute_batch("PRAGMA user_version = 8;")
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
     Ok(())
+}
+
+fn lab_capture_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LabCapture> {
+    Ok(LabCapture {
+        capture_id: row.get(0)?,
+        interpretation_key: row.get(1)?,
+        title: row.get(2)?,
+        source_kind: row.get(3)?,
+        source_name: row.get(4)?,
+        data_sha256: row.get(5)?,
+        data_bytes: row.get::<_, i64>(6)? as usize,
+        datatype: row.get(7)?,
+        sample_rate_hz: row.get(8)?,
+        center_frequency_hz: row.get(9)?,
+        sample_count: row.get::<_, i64>(10)? as usize,
+        duration_seconds: row.get(11)?,
+        notes: row.get(12)?,
+        imported_at_ms: row.get(13)?,
+        integrity: row.get(14)?,
+        parameter_corrections: serde_json::from_str(&row.get::<_, String>(15)?).unwrap_or_default(),
+    })
 }
 
 fn recover_incomplete(connection: &Connection) -> Result<(), String> {
@@ -1049,6 +1189,33 @@ mod tests {
         store.create_session("run-v1", &receiver(), 10).unwrap();
         let observation = parse_json_line("run-v1", 1, r#"{"model":"legacy"}"#).unwrap();
         store.record_observation(&observation).unwrap();
+        store
+            .insert_lab_capture(&LabCapture {
+                capture_id: "iq-v1-preserved".into(),
+                interpretation_key: "interpretation-v1-preserved".into(),
+                title: "Historical capture".into(),
+                source_kind: "imported_real_user_declared".into(),
+                source_name: "historical.iq".into(),
+                data_sha256: "sha256-historical".into(),
+                data_bytes: 8,
+                datatype: "cu8".into(),
+                sample_rate_hz: 1_024_000.0,
+                center_frequency_hz: Some(162_350_000.0),
+                sample_count: 4,
+                duration_seconds: 0.00000390625,
+                notes: "preserve this note".into(),
+                imported_at_ms: 11,
+                integrity: "verified_at_import".into(),
+                parameter_corrections: vec![crate::spectrum_lab::ParameterCorrection {
+                    corrected_at_ms: 12,
+                    previous_sample_rate_hz: 1_000_000.0,
+                    sample_rate_hz: 1_024_000.0,
+                    previous_center_frequency_hz: None,
+                    center_frequency_hz: Some(162_350_000.0),
+                    reason: "historical correction".into(),
+                }],
+            })
+            .unwrap();
         drop(store);
         let connection = Connection::open(&path).unwrap();
         connection
@@ -1068,6 +1235,41 @@ mod tests {
             1
         );
         assert!(reopened.list_discoveries().unwrap().is_empty());
+        let capture = reopened
+            .get_lab_capture("iq-v1-preserved")
+            .unwrap()
+            .unwrap();
+        assert_eq!(capture.notes, "preserve this note");
+        assert_eq!(capture.parameter_corrections.len(), 1);
+        assert_eq!(capture.data_sha256, "sha256-historical");
+        let second = JournalStore::open_for_test(path.clone()).unwrap();
+        assert_eq!(second.list_sessions().unwrap().len(), 1);
+        assert_eq!(second.list_lab_captures().unwrap().len(), 1);
+        let connection = Connection::open(&path).unwrap();
+        let mut foreign_keys = connection.prepare("PRAGMA foreign_key_check").unwrap();
+        assert!(foreign_keys.query([]).unwrap().next().unwrap().is_none());
+        let interpretation_columns: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('lab_captures') WHERE name = 'interpretation_key'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let correction_columns: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('lab_captures') WHERE name = 'parameter_corrections'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(interpretation_columns, 1);
+        assert_eq!(correction_columns, 1);
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
         let _ = fs::remove_file(path);
     }
 
@@ -1230,6 +1432,42 @@ mod tests {
                 .len(),
             2
         );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn laboratory_catalog_survives_restart_without_touching_sessions() {
+        let path = temp_path("lab-catalog");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        store
+            .create_session("existing-session", &receiver(), 10)
+            .unwrap();
+        let capture = LabCapture {
+            capture_id: "iq-test-capture".into(),
+            interpretation_key: "interpretation-test-capture".into(),
+            title: "Known tone".into(),
+            source_kind: "imported_real_user_declared".into(),
+            source_name: "tone.sigmf-data".into(),
+            data_sha256: "abc".into(),
+            data_bytes: 8,
+            datatype: "cu8".into(),
+            sample_rate_hz: 1000.0,
+            center_frequency_hz: None,
+            sample_count: 4,
+            duration_seconds: 0.004,
+            notes: "inspect again".into(),
+            imported_at_ms: 20,
+            integrity: "verified_at_import".into(),
+            parameter_corrections: Vec::new(),
+        };
+        store.insert_lab_capture(&capture).unwrap();
+        drop(store);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        assert_eq!(
+            reopened.list_lab_captures().unwrap()[0].notes,
+            "inspect again"
+        );
+        assert!(reopened.get_session("existing-session").unwrap().is_some());
         let _ = fs::remove_file(path);
     }
 }

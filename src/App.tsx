@@ -26,8 +26,10 @@ import {
 import { createDiscovery, getDiscovery, getJournalSession, listDiscoveries, listJournalSessions, type Discovery, type DiscoveryDetail, type EvidenceLabel, type JournalObservation, type JournalSession, type JournalSessionDetail } from "./journal";
 import { getWeatherRadioStatus, recoveredWeatherLiveState, startWeatherRadio, stopWeatherRadio, type WeatherEvent, type WeatherRadioPlan } from "./weatherRadio";
 import type { NormalizedObservation, ParseResult } from "./types";
+import { analyzeLabCapture, correctLabCaptureParameters, importLabFiles as importLabPaths, listLabCaptures, openSyntheticLabDemo, saveLabCaptureNotes, type LabAnalysis, type LabCapture } from "./spectrumLab";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 
-type View = "explore" | "collection" | "journal";
+type View = "explore" | "laboratory" | "collection" | "journal";
 type ReceiverStatus = "idle" | "loading" | "ready" | "error";
 
 function liveErrorMessage(error: unknown): string {
@@ -44,6 +46,15 @@ function journalErrorMessage(error: unknown): string {
     if (message) return message;
   }
   return "The local Journal could not be read. Confirm the desktop shell can access its application-local data directory.";
+}
+
+function laboratoryErrorMessage(error: unknown): string {
+  if (typeof error === "string" && error.trim()) return error;
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const message = (error as { message?: string }).message;
+    if (message) return message;
+  }
+  return "Laboratory analysis failed. No capture bytes or notes were changed.";
 }
 
 function journalOutcomeLabel(outcome: JournalSession["outcome"]): string {
@@ -112,6 +123,11 @@ function App() {
   const [journalError, setJournalError] = useState<string | null>(null);
   const [journalDetail, setJournalDetail] = useState<JournalSessionDetail | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [labCaptures, setLabCaptures] = useState<LabCapture[]>([]);
+  const [labAnalysis, setLabAnalysis] = useState<LabAnalysis | null>(null);
+  const [labError, setLabError] = useState<string | null>(null);
+  const [labLoading, setLabLoading] = useState(false);
+  const labRequestId = useRef(0);
   const [discoveries, setDiscoveries] = useState<Discovery[]>([]);
   const [discoveriesLoaded, setDiscoveriesLoaded] = useState(false);
   const [discoveryDetail, setDiscoveryDetail] = useState<DiscoveryDetail | null>(null);
@@ -165,6 +181,27 @@ function App() {
     void listDiscoveries().then((items) => { if (active) { setDiscoveries(items); setDiscoveriesLoaded(true); setDiscoveryError(null); } }).catch((error) => { if (active) setDiscoveryError(journalErrorMessage(error)); });
     return () => { active = false; };
   }, [view, journalDetail]);
+
+  useEffect(() => {
+    if (view !== "laboratory") return;
+    void listLabCaptures().then(setLabCaptures).catch((error) => setLabError(`Laboratory catalog error: ${laboratoryErrorMessage(error)}`));
+  }, [view]);
+
+  const openLabDemo = async () => {
+    const requestId = ++labRequestId.current;
+    setLabLoading(true); setLabError(null);
+    try { const result = await openSyntheticLabDemo(); if (requestId === labRequestId.current) setLabAnalysis(result); } catch (error) { if (requestId === labRequestId.current) setLabError(laboratoryErrorMessage(error)); } finally { if (requestId === labRequestId.current) setLabLoading(false); }
+  };
+  const analyzeLab = async (capture: LabCapture, fft: number, window: string, start: number, hop?: number) => {
+    const requestId = ++labRequestId.current;
+    setLabLoading(true); setLabError(null);
+    try { const result = await analyzeLabCapture(capture.captureId, fft, window, start, hop); if (requestId === labRequestId.current) setLabAnalysis(result); } catch (error) { if (requestId === labRequestId.current) setLabError(laboratoryErrorMessage(error)); } finally { if (requestId === labRequestId.current) setLabLoading(false); }
+  };
+  const importLabFiles = async (metadataPath?: string, dataPath?: string, rawFormat?: string, rawRate?: number, center?: number) => {
+    if (!dataPath) return;
+    setLabLoading(true); setLabError(null);
+    try { const capture = await importLabPaths({ metadataPath, dataPath, rawFormat, sampleRateHz: rawRate, centerFrequencyHz: center }); setLabCaptures((current) => [capture, ...current.filter((item) => item.captureId !== capture.captureId)]); await analyzeLab(capture, 1024, "hann", 0); } catch (error) { setLabError(laboratoryErrorMessage(error)); setLabLoading(false); }
+  };
 
   const loadFixture = (fixture: string = sampleJsonl) => {
     setLoading(true);
@@ -316,13 +353,14 @@ function App() {
             label="Explore"
             count={result ? observations.length : undefined}
           />
-          <NavItem
-            active={view === "collection"}
+           <NavItem
+             active={view === "collection"}
             onClick={() => setView("collection")}
             icon="✦"
             label="Collection"
             count={discoveriesLoaded && discoveries.length > 0 ? discoveries.length : undefined}
-          />
+           />
+          <NavItem active={view === "laboratory"} onClick={() => setView("laboratory")} icon="⌬" label="Laboratory" count={labCaptures.length || undefined} />
           <NavItem
             active={view === "journal"}
             onClick={() => setView("journal")}
@@ -400,6 +438,7 @@ function App() {
             onStopLive={stopLive}
           />
         )}
+        {view === "laboratory" && <Laboratory captures={labCaptures} analysis={labAnalysis} loading={labLoading} error={labError} onDemo={() => void openLabDemo()} onImport={importLabFiles} onAnalyze={(capture, fft, window, start, hop) => void analyzeLab(capture, fft, window, start, hop)} onSave={async (capture, title, notes) => { const saved = await saveLabCaptureNotes(capture.captureId, title, notes); setLabAnalysis((current) => current ? { ...current, capture: saved } : current); setLabCaptures((current) => current.map((item) => item.captureId === saved.captureId ? saved : item)); }} onCorrect={async (capture, rate, center, reason) => { const corrected = await correctLabCaptureParameters(capture.captureId, rate, center, reason); setLabCaptures((current) => current.map((item) => item.captureId === corrected.captureId ? corrected : item)); return corrected; }} />}
         {view === "collection" && (
           <Collection
             discoveries={discoveries}
@@ -465,6 +504,96 @@ function NavItem({
       {count !== undefined && <span className="nav-count">{count}</span>}
     </button>
   );
+}
+
+function Laboratory({
+  captures, analysis, loading, error, onDemo, onImport, onAnalyze, onSave, onCorrect,
+}: {
+  captures: LabCapture[]; analysis: LabAnalysis | null; loading: boolean; error: string | null; onDemo: () => void;
+  onImport: (metadataPath?: string, dataPath?: string, rawFormat?: string, rawRate?: number, center?: number) => void;
+  onAnalyze: (capture: LabCapture, fft: number, window: string, start: number, hop?: number) => void;
+  onSave: (capture: LabCapture, title: string, notes: string) => Promise<void>;
+  onCorrect: (capture: LabCapture, rate: number, center: number | null, reason: string) => Promise<LabCapture>;
+}) {
+  const [rawFormat, setRawFormat] = useState("cu8");
+  const [rawRate, setRawRate] = useState("1024000");
+  const [center, setCenter] = useState("");
+  const [fft, setFft] = useState(1024);
+  const [windowName, setWindowName] = useState("hann");
+  const [start, setStart] = useState(0);
+  const [notes, setNotes] = useState(analysis?.capture.notes ?? "");
+  const [title, setTitle] = useState(analysis?.capture.title ?? "");
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [correctionReason, setCorrectionReason] = useState("");
+  const [correctionRate, setCorrectionRate] = useState("");
+  const [correctionCenter, setCorrectionCenter] = useState("");
+  useEffect(() => { setNotes(analysis?.capture.notes ?? ""); setTitle(analysis?.capture.title ?? ""); setCorrectionRate(analysis ? String(analysis.capture.sampleRateHz) : ""); setCorrectionCenter(analysis?.capture.centerFrequencyHz === null || !analysis ? "" : String(analysis.capture.centerFrequencyHz)); }, [analysis?.capture.captureId]);
+  const capture = analysis?.capture ?? captures[0] ?? null;
+  const sourceLabel = analysis?.capture.sourceKind === "generated_synthetic_fixture" ? "SYNTHETIC DEMO" : "IMPORTED REAL / USER-DECLARED";
+  const chooseSigmf = async () => {
+    const metadata = await openFileDialog({ multiple: false, directory: false, filters: [{ name: "SigMF metadata", extensions: ["sigmf-meta", "json"] }] });
+    if (typeof metadata !== "string") return;
+    const data = await openFileDialog({ multiple: false, directory: false, filters: [{ name: "SigMF data", extensions: ["sigmf-data"] }] });
+    if (typeof data === "string") onImport(metadata, data);
+  };
+  const chooseRaw = async () => {
+    const data = await openFileDialog({ multiple: false, directory: false, filters: [{ name: "Raw IQ recordings", extensions: ["iq", "bin", "raw", "dat", "cu8", "cf32", "cf32_le"] }] });
+    if (typeof data === "string") onImport(undefined, data, rawFormat, Number(rawRate), center ? Number(center) : undefined);
+  };
+  return <div className="page laboratory-page">
+    <div className="page-heading"><div><p className="eyebrow">OFFLINE DSP / TASK 007</p><h1>Laboratory.</h1><p className="lede">Inspect actual complex samples with repeatable transforms. This workspace never acquires live RF.</p></div><div className="heading-mark" aria-hidden="true"><span>MEASURE / REPLAY</span><b>⌬</b></div></div>
+    <div className="notice lab-notice"><div className="notice-icon">i</div><div><strong>Measured data stays separate from interpretation.</strong><p>I/Q is a pair of sampled components. The FFT turns a selected time window into frequency bins; the waterfall repeats that calculation over actual sample times. Levels are relative dB, not calibrated dBm or SNR.</p></div></div>
+    <section className="lab-import-grid" aria-label="Laboratory import controls">
+      <article className="lab-card"><p className="eyebrow">OPEN EVIDENCE</p><h2>Import a recording</h2><p>Choose <strong>SigMF</strong> when you have a <code>.sigmf-meta</code> JSON file and its matching <code>.sigmf-data</code> file. The metadata supplies the datatype, sample rate and optional center frequency; the paired-data picker does not accept standalone <code>.iq</code> files.</p><p>Choose <strong>raw IQ</strong> for a standalone recording such as <code>noaa_test.iq</code>. Raw bytes are never interpreted from the extension: select the true format and enter the true sample rate and optional center frequency first.</p><div className="lab-actions"><button className="primary-button" onClick={() => void chooseSigmf()} disabled={loading}>Choose SigMF metadata <span>→</span></button><button className="secondary-button" onClick={() => void chooseRaw()} disabled={loading}>Choose raw IQ (.iq supported)</button></div><p className="raw-example"><strong>Expected raw example:</strong> <code>cu8</code> · <code>1,024,000 Hz</code> · center <code>162,350,000 Hz</code> when that is the known tuned center.</p><div className="raw-import-fields"><label>Raw format<select value={rawFormat} onChange={(event) => setRawFormat(event.target.value)}><option value="cu8">cu8 · unsigned 8-bit IQ</option><option value="cf32_le">cf32_le · float32 IQ</option></select></label><label>Rate (Hz)<input type="number" min="1" value={rawRate} onChange={(event) => setRawRate(event.target.value)} /></label><label>Center (Hz, optional)<input type="number" value={center} onChange={(event) => setCenter(event.target.value)} placeholder="unknown" /></label></div></article>
+      <article className="lab-card demo-card"><p className="eyebrow">LEARNING FIXTURE</p><h2>Deterministic two-tone burst</h2><p>Generated by Rust from known samples. It is useful for learning and tests, never a field recording or Collection evidence.</p><button className="secondary-button" onClick={onDemo} disabled={loading}>{loading ? "Computing…" : "Open labeled demo"} <span>⌬</span></button><span className="source-badge"><span className="source-dot" /> SYNTHETIC DEMO</span></article>
+    </section>
+    {error && <div className="live-error" role="alert"><strong>Laboratory operation failed.</strong><span>{error}</span></div>}
+    <section className="lab-card saved-captures" aria-labelledby="saved-captures-title"><div className="section-heading"><div><p className="eyebrow">PERSISTENT CATALOG</p><h2 id="saved-captures-title">Saved recordings <span className="heading-count">{captures.length}</span></h2></div><span className="muted-text">references survive restart</span></div>{captures.length ? <div className="saved-capture-list">{captures.map((item) => <button className={`saved-capture ${analysis?.capture.captureId === item.captureId ? "selected" : ""}`} key={item.captureId} onClick={() => { setStart(0); onAnalyze(item, 1024, "hann", 0); }}><span className={`saved-capture-kind ${item.sourceKind === "generated_synthetic_fixture" ? "synthetic-kind" : "real-kind"}`}>{item.sourceKind === "generated_synthetic_fixture" ? "SYNTHETIC DEMO" : "IMPORTED REAL / USER-DECLARED"}</span><strong>{item.title}</strong><span>{new Date(item.importedAtMs).toLocaleString()} · {item.datatype} · {item.sampleRateHz.toLocaleString()} Hz · {item.centerFrequencyHz === null ? "center unknown" : `${item.centerFrequencyHz.toLocaleString()} Hz`}</span><span>integrity: {item.integrity} · {item.dataBytes.toLocaleString()} bytes</span></button>)}</div> : <p className="saved-capture-empty">No saved recordings yet. Imported bytes and the synthetic demo appear here only after successful catalog insertion.</p>}</section>
+    {!analysis ? <div className="lab-empty"><div className="empty-glyph">⌬</div><h2>Import an I/Q recording</h2><p>Choose documented sample bytes or open the clearly labeled synthetic demonstration. No blank chart represents missing evidence.</p></div> : <>
+      <section className="lab-card capture-summary"><div><span className="source-badge"><span className="source-dot" /> {sourceLabel}</span><h2>{analysis.capture.title}</h2><p>{analysis.capture.sourceName} · integrity {analysis.capture.integrity} · SHA-256 <code>{analysis.capture.dataSha256.slice(0, 20)}…</code></p></div><div className="capture-facts"><Fact label="Datatype" value={analysis.capture.datatype} /><Fact label="Samples" value={analysis.capture.sampleCount.toLocaleString()} /><Fact label="Rate" value={`${analysis.capture.sampleRateHz.toLocaleString()} Hz`} /><Fact label="Center" value={analysis.capture.centerFrequencyHz === null ? "Unknown · baseband" : `${analysis.capture.centerFrequencyHz.toLocaleString()} Hz`} /></div></section>
+       <section className="lab-card lab-controls"><label>FFT size<select value={fft} onChange={(event) => { const next = Number(event.target.value); setFft(next); onAnalyze(analysis.capture, next, windowName, start); }}><option value="1024">1024</option><option value="2048">2048</option><option value="4096">4096</option></select><small>{analysis.binResolutionHz.toFixed(2)} Hz bins · {analysis.selectedDurationSeconds.toFixed(4)} s window</small></label><label>Window<select value={windowName} onChange={(event) => { setWindowName(event.target.value); onAnalyze(analysis.capture, fft, event.target.value, start); }}><option value="hann">Hann · lower leakage</option><option value="rectangular">Rectangular · narrow response</option></select><small>Hann reduces leakage; Rectangular preserves a narrower response but leaks more off-bin.</small></label><label>Position in recording (sample)<input type="number" min="0" max={Math.max(0, analysis.capture.sampleCount - fft)} value={start} onChange={(event) => setStart(Number(event.target.value))} onBlur={() => onAnalyze(analysis.capture, fft, windowName, start)} /><input aria-label="Position in recording time scrubber" type="range" min="0" max={Math.max(0, analysis.capture.sampleCount - fft)} value={Math.min(start, Math.max(0, analysis.capture.sampleCount - fft))} onChange={(event) => setStart(Number(event.target.value))} onBlur={() => onAnalyze(analysis.capture, fft, windowName, start)} /><small>{(start / analysis.capture.sampleRateHz).toFixed(4)} s start · use the scrubber to inspect another region</small></label><label>Hop / overlap<select value={analysis.hopSize} onChange={(event) => onAnalyze(analysis.capture, fft, windowName, start, Number(event.target.value))}><option value={Math.floor(fft / 2)}>{Math.floor(fft / 2)} · 50% overlap</option><option value={fft}>{fft} · no overlap</option></select><small>Temporal spacing between FFT frames; waterfall coverage is bounded to the displayed rows.</small></label><div className="lab-window-readout"><span>Selected waterfall interval</span><strong>{(analysis.waterfallStartSeconds ?? analysis.waterfallTimesSeconds[0] ?? 0).toFixed(4)}–{(analysis.waterfallEndSeconds ?? ((analysis.waterfallTimesSeconds.at(-1) ?? 0) + analysis.selectedDurationSeconds)).toFixed(4)} s</strong><small>bounded to {analysis.waterfall.length} frames; recording duration {analysis.capture.durationSeconds.toFixed(4)} s</small></div></section>
+       <section className="plot-grid"><Plot title="Spectrum" subtitle={analysis.capture.centerFrequencyHz === null ? "baseband frequency offset (Hz) · relative dB" : "absolute RF frequency (Hz) · relative dB"} values={analysis.spectrumDb} xValues={analysis.spectrumFrequenciesHz ?? analysis.spectrumOffsetsHz} /><Waterfall analysis={analysis} /></section>
+      <section className="lab-bottom-grid"><article className="lab-card measurement-panel"><p className="eyebrow">COMPUTED MEASUREMENT</p><h2>Selected window</h2><div className="measurement-grid"><Stat label="Peak offset" value={`${analysis.peakOffsetHz.toFixed(2)} Hz`} /><Stat label="Relative level" value={`${analysis.peakLevelDb.toFixed(1)} dB`} /><Stat label="Bin resolution" value={`${analysis.binResolutionHz.toFixed(2)} Hz`} /><Stat label="FFT window" value={`${analysis.selectedDurationSeconds.toFixed(4)} s`} /></div><p className="lab-footnote">FFT {analysis.fftSize} gives {analysis.binResolutionHz.toFixed(2)} Hz bins. <strong>Hann</strong> reduces leakage with a wider main lobe; <strong>Rectangular</strong> preserves a narrow bin response but leaks more when tones do not land exactly on a bin. Hop {analysis.hopSize} samples controls temporal sampling of waterfall frames.</p><div className="sample-quality"><span>Sample validation</span><strong>{analysis.invalidSampleCount} invalid · {analysis.saturatedSampleCount} saturated complex samples</strong></div></article><article className="lab-card notes-panel"><p className="eyebrow">USER INTERPRETATION</p><h2>Bookmark and notes</h2><label>Title<input value={title} onChange={(event) => setTitle(event.target.value)} /></label><label>Field note<textarea rows={4} value={notes} onChange={(event) => setNotes(event.target.value)} /></label><button className="secondary-button" onClick={() => void onSave(analysis.capture, title, notes).then(() => setSaveFeedback("Saved to the Laboratory catalog; I/Q bytes unchanged.")).catch((reason) => setSaveFeedback(`Could not save note: ${laboratoryErrorMessage(reason)}`))}>Save local note</button>{saveFeedback && <p className="save-feedback" role="status">{saveFeedback}</p>}</article></section>
+      <section className="lab-card correction-panel"><p className="eyebrow">AUDITED PARAMETER CORRECTION</p><h2>Correct declared capture parameters</h2><p>This changes only catalog interpretation fields and appends an audit record. It never rewrites I/Q bytes, digest, notes, or Journal/Collection history.</p><div className="raw-import-fields"><label>Sample rate (Hz)<input type="number" min="1" value={correctionRate} onChange={(event) => setCorrectionRate(event.target.value)} /></label><label>Center frequency (Hz)<input type="number" value={correctionCenter} onChange={(event) => setCorrectionCenter(event.target.value)} placeholder="unknown" /></label><label>Reason<input value={correctionReason} onChange={(event) => setCorrectionReason(event.target.value)} placeholder="why this declaration is corrected" /></label></div><button className="secondary-button" disabled={!correctionReason.trim() || !(Number(correctionRate) > 0)} onClick={() => void onCorrect(analysis.capture, Number(correctionRate), correctionCenter.trim() ? Number(correctionCenter) : null, correctionReason).then((corrected) => { setSaveFeedback("Parameter correction audited in the Laboratory catalog; I/Q bytes unchanged."); onAnalyze(corrected, fft, windowName, start); }).catch((reason) => setSaveFeedback(`Could not correct parameters: ${laboratoryErrorMessage(reason)}`))}>Record correction</button>{(analysis.capture.parameterCorrections ?? []).length > 0 && <p className="lab-footnote">{(analysis.capture.parameterCorrections ?? []).length} audited correction{(analysis.capture.parameterCorrections ?? []).length === 1 ? "" : "s"} recorded.</p>}</section>
+      <section className="lab-card explainer"><p className="eyebrow">FIELD GUIDE</p><h2>What the plot means</h2><div className="explain-grid"><p><strong>I/Q</strong><br />Each complex sample stores in-phase and quadrature components, retaining amplitude and phase for offline analysis.</p><p><strong>FFT and bin resolution</strong><br />The FFT separates a window into frequencies. Resolution is sample rate ÷ FFT size: {analysis.binResolutionHz.toFixed(2)} Hz here.</p><p><strong>Waterfall and time</strong><br />Each row is a successive FFT frame from the recording. Its time comes from the sample rate and hop, not an assumed live dwell.</p></div></section>
+    </>}
+  </div>;
+}
+
+function Plot({ title, subtitle, values, xValues }: { title: string; subtitle: string; values: number[]; xValues: number[] }) {
+  const width = 900, height = 240, min = -120, max = Math.max(-20, ...values); const points = values.map((value, index) => `${(index / Math.max(1, values.length - 1)) * width},${height - ((value - min) / (max - min)) * height}`).join(" ");
+  return <article className="lab-card plot-card"><div className="plot-heading"><div><p className="eyebrow">MEASURED SPECTRUM</p><h2>{title}</h2><p>{subtitle}</p></div><span>{xValues[0].toFixed(0)} … {xValues.at(-1)?.toFixed(0)} Hz</span></div><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${title} computed from imported samples`} preserveAspectRatio="none"><polyline points={points} fill="none" stroke="#c2f06b" strokeWidth="2" /></svg><div className="axis-label"><span>{xValues[0].toFixed(0)} Hz</span><span>frequency offset</span><span>{xValues.at(-1)?.toFixed(0)} Hz</span></div></article>;
+}
+function Waterfall({ analysis }: { analysis: LabAnalysis }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rows = analysis.waterfall;
+  const columns = rows[0]?.length ?? 0;
+  const min = -120;
+  const max = Math.max(-20, ...rows.flat());
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !columns || !rows.length) return;
+    if (typeof navigator !== "undefined" && navigator.userAgent.includes("jsdom")) return;
+    canvas.width = columns;
+    canvas.height = rows.length;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    const image = context.createImageData(columns, rows.length);
+    rows.forEach((row, y) => row.forEach((value, x) => {
+      const intensity = Math.max(0, Math.min(1, (value - min) / (max - min)));
+      const offset = (y * columns + x) * 4;
+      image.data[offset] = Math.round(24 + intensity * 170);
+      image.data[offset + 1] = Math.round(45 + intensity * 210);
+      image.data[offset + 2] = Math.round(45 + intensity * 80);
+      image.data[offset + 3] = 255;
+    }));
+    context.putImageData(image, 0, 0);
+  }, [columns, max, rows, min]);
+  const frequencies = analysis.spectrumFrequenciesHz ?? analysis.spectrumOffsetsHz;
+  const times = analysis.waterfallTimesSeconds;
+  const startSeconds = analysis.waterfallStartSeconds ?? times[0] ?? 0;
+  const endSeconds = analysis.waterfallEndSeconds ?? ((times.at(-1) ?? 0) + analysis.selectedDurationSeconds);
+  return <article className="lab-card plot-card"><div className="plot-heading"><div><p className="eyebrow">MEASURED WATERFALL</p><h2>Frequency / time</h2><p>Horizontal axis: frequency bins. Vertical axis: successive STFT frames. No averaging; each source bin is encoded in the canvas.</p></div><span>{rows.length} / {analysis.capture.sampleCount.toLocaleString()} samples</span></div><div className="waterfall-shell"><div className="waterfall-y-axis"><span>{(times[0] ?? 0).toFixed(3)} s</span><b>time</b><span>{(times.at(-1) ?? 0).toFixed(3)} s</span></div><canvas ref={canvasRef} className="waterfall-canvas" role="img" aria-label="Waterfall computed from imported samples" /></div><div className="axis-label"><span>{frequencies[0]?.toFixed(0)} Hz</span><span>frequency ({analysis.capture.centerFrequencyHz === null ? "baseband offset" : "absolute RF"})</span><span>{frequencies.at(-1)?.toFixed(0)} Hz</span></div><p className="lab-footnote">Showing {startSeconds.toFixed(4)}–{endSeconds.toFixed(4)} s of {analysis.capture.durationSeconds.toFixed(4)} s total capture time.</p></article>;
 }
 
 function Explore({

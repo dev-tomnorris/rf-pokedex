@@ -1,6 +1,6 @@
 # Task 007 — Spectrum Laboratory: Offline I/Q Investigation Foundation
 
-**Status:** Proposed implementation task; begin only after Task 006 NOAA Weather Radio has been reviewed, committed, and pushed (or its remaining changes have been explicitly reconciled).  
+**Status:** Implemented and hardware-accepted; Task 007B native live capture remains separately scoped.
 **Source of truth:** `docs/PRODUCT_ROADMAP.md`, `docs/USER_GUIDE.md`, `docs/ML_AI_RESEARCH_PLAN.md`, `docs/RF_GLOSSARY.md`, `docs/TECHNOLOGY_AND_INTEGRATIONS.md`, and `AGENTS.md`.  
 **Mission:** Give RF Pokédex its first genuine *scientific investigation* workflow: open a known-format I/Q recording, view a mathematically validated spectrum and waterfall computed from its actual samples, inspect selected measurements, and save a durable, traceable capture reference. Do not acquire live radio in this task.
 
@@ -64,7 +64,7 @@ Implement bounded offline analysis in the **Rust backend**, using a small proven
 - Laboratory navigation, empty state, import/format validation, synthetic provenance, plots/axes labels, time-window/FFT controls, metadata unknown-state, cancellation, notes/bookmarks, loading/error handling, responsiveness.
 
 **Actual data:**
-- At least one *known-format real I/Q file* is opened and inspected in the desktop Lab, distinct from the synthetic fixtures; verify what generated it and which metadata are directly known. If no real capture is available, the hardware-real-data gate stays pending, even if generated-tone tests pass.
+- At least one *known-format real I/Q file* is opened and inspected in the desktop Lab, distinct from the synthetic fixtures; verify what generated it and which metadata are directly known. **Passed:** an authentic 1-second Nooelec SMArt XTR v5 `cu8` capture at 1,024,000 samples/second and declared 162.350 MHz center was imported and analyzed; the measured +100,000 Hz peak was consistent with the declared tuned center.
 - No live acquisition is required for Task 007. If desired after implementation, the user can separately make a short bounded `rtl_sdr` capture with the XTR while other apps are closed; record the exact verified CLI parameters and matching metadata, without adding acquisition to RF Pokédex.
 
 **Standard checks:**

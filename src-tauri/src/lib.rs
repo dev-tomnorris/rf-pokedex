@@ -1,6 +1,7 @@
 mod live_rtl433;
 mod receiver_discovery;
 mod receiver_ownership;
+mod spectrum_lab;
 mod storage;
 mod weather_radio;
 
@@ -17,6 +18,7 @@ pub fn run_preflight_helper() -> i32 {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
             let journal_path = data_dir.join("journal.sqlite3");
@@ -55,7 +57,14 @@ pub fn run() {
             storage::get_discovery,
             storage::create_discovery,
             storage::update_discovery,
-            storage::link_discovery_observations
+            storage::link_discovery_observations,
+            spectrum_lab::list_lab_captures,
+            spectrum_lab::import_iq_recording,
+            spectrum_lab::import_iq_files,
+            spectrum_lab::open_synthetic_lab_demo,
+            spectrum_lab::analyze_lab_capture,
+            spectrum_lab::save_lab_capture_notes,
+            spectrum_lab::correct_lab_capture_parameters
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

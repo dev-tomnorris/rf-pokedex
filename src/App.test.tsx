@@ -323,6 +323,54 @@ describe("receiver scan panel", () => {
   });
 });
 
+describe("spectrum laboratory", () => {
+  it("opens an explicitly synthetic demo and exposes measured controls", async () => {
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_lab_captures") return Promise.resolve([]);
+      if (command === "open_synthetic_lab_demo") return Promise.resolve({
+         capture: { captureId: "iq-demo", title: "Deterministic two-tone burst", sourceKind: "generated_synthetic_fixture", sourceName: "synthetic-demo.sigmf-data", dataSha256: "abcdef1234567890", dataBytes: 16, datatype: "cu8", sampleRateHz: 8192, centerFrequencyHz: null, sampleCount: 8, durationSeconds: 0.001, notes: "not a field recording", importedAtMs: 1, integrity: "verified_at_import", parameterCorrections: [] },
+        fftSize: 1024, hopSize: 512, window: "hann", algorithmVersion: "rf-pokedex-dsp-1", binResolutionHz: 8, spectrumOffsetsHz: [ -8, 0, 8 ], spectrumDb: [ -40, 0, -40 ], waterfall: [[ -40, 0, -40 ]], waterfallTimesSeconds: [0], peakOffsetHz: 0, peakLevelDb: 0, selectedDurationSeconds: 0.125,
+      });
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const labButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Laboratory"));
+    await act(async () => { labButton?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Import an I/Q recording");
+    const demo = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Open labeled demo"));
+    await act(async () => { demo?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("SYNTHETIC DEMO");
+    expect(container.textContent).toContain("baseband frequency offset");
+    expect(container.textContent).toContain("FFT size");
+    expect(container.textContent).toContain("relative dB");
+    expect(container.querySelector("canvas.waterfall-canvas")).toBeTruthy();
+    expect(container.querySelectorAll(".waterfall-row span")).toHaveLength(0);
+  });
+
+  it("keeps laboratory failures specific instead of showing a Journal error", async () => {
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_lab_captures") return Promise.resolve([]);
+      if (command === "open_synthetic_lab_demo") return Promise.reject("Rectangular analysis failed: FFT window validation");
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const labButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Laboratory"));
+    await act(async () => { labButton?.click(); await Promise.resolve(); });
+    const demo = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Open labeled demo"));
+    await act(async () => { demo?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Rectangular analysis failed: FFT window validation");
+    expect(container.textContent).not.toContain("The local Journal could not be read");
+  });
+});
+
 describe("durable journal", () => {
   it("loads saved real sessions and observation details through typed reads", async () => {
     invokeMock.mockImplementation((command, args) => {

@@ -4,7 +4,7 @@
 
 > **Product principle:** Guided discovery without sacrificing technical control. Choose a goal, scan/tune/receive with an appropriate engine, inspect the evidence, investigate unknowns, curate genuine discoveries, and decide what to explore next.
 
-**Current status (2026-10-31):** P0 desktop foundation, P1 receiver discovery, supervised `rtl_433` sessions, durable SQLite Journal, evidence-backed curated Collection, and the Task 006 NOAA Weather Radio pipeline are implemented. Weather Radio uses the locally verified `rtl_fm` -> raw PCM -> `pw-play`/PipeWire path at 162.450 MHz; a real NOAA broadcast has now been heard under RF Pokédex control. Real RTL-SDR enumeration and bounded decoder-process lifecycle have been hardware-tested using a Nooelec SMArt XTR v5. A real sensor decode and satellite imagery capture have **not** yet been demonstrated.
+**Current status (2026-11-02):** P0 desktop foundation, P1 receiver discovery, supervised `rtl_433` sessions, durable SQLite Journal, evidence-backed curated Collection, Task 006 NOAA Weather Radio, and the Task 007 offline Spectrum Laboratory foundation are implemented and accepted. Weather Radio uses the locally verified `rtl_fm` -> raw PCM -> `pw-play`/PipeWire path at 162.450 MHz; a real NOAA broadcast has now been heard under RF Pokédex control. Real RTL-SDR enumeration and bounded decoder-process lifecycle have been hardware-tested using a Nooelec SMArt XTR v5. Task 007 imported and analyzed an authentic 1-second `cu8` NOAA I/Q capture at 1,024,000 samples/second; its measured +100,000 Hz peak was consistent with the declared 162.350 MHz tuned center. A real sensor decode and satellite imagery capture have **not** yet been demonstrated.
 
 ## What are we building?
 
@@ -16,7 +16,7 @@ RF Pokédex is **not** intended to replace the sophisticated live-radio controls
 - **Manual Explore:** inspect/override supported frequency, receiver, gain, sample rate, duration, mode and coverage. Advanced control should never be hidden behind a simplified-only interface.
 - **Journal:** permanent records of actual sessions, including useful zero-decode attempts, equipment, settings, outcomes and diagnostics.
 - **Collection:** user-curated discoveries backed by saved real decoder observations. No model-name-based claims of unique physical identity.
-- **Spectrum Laboratory (planned):** reproducible offline I/Q analysis, FFT/waterfall, signal measurements, replay, feature extraction and ML experiments; selective live spectrum later.
+- **Spectrum Laboratory:** reproducible offline I/Q analysis, FFT/waterfall, signal measurements, replay, and durable capture references; feature extraction, ML experiments and selective live spectrum remain future work.
 - **Orbital (planned):** import SatDump products, execute verified offline pipelines, then supervise live satellite reception when equipment and passes permit.
 - **AI Field Guide (planned):** optional, locally grounded explanations of evidence and failures; not an LLM demodulator.
 
@@ -56,7 +56,7 @@ The reference development environment has used Node.js 26.12.1, npm 11.20.0, Rus
 - **Live sensor session:** supervised `rtl_433` 25.12 with validated 433.92 MHz, 315 MHz, and sequential 315/433.92 MHz Wireless Sensor profiles, bounded duration/dwell/sample-rate controls, JSON observation ingestion, lifecycle and cleanup diagnostics, and explicit provenance. Decoder-process liveness alone does not establish sample reception or a decoded device.
 - **Local storage:** Rust-managed SQLite database in Tauri app-local data. Completed, manually stopped, failed and interrupted real sessions can be distinguished. Real observations are retained with raw evidence and can be curated by the user.
 - **Synthetic demo:** offline fixture parsing with validation issues, sample expedition and read-only Sample Gallery. Synthetic data never enters the real Collection.
-- **Not yet implemented:** general frequency surveying; native I/Q capture; measured waterfall/FFT; FM broadcast audio; SatDump orchestration/import; radiosondes; ML; local LLM; cloud accounts. NOAA Weather Radio remains a single-channel bounded listener; multi-channel survey, recording and alert decoding are future work.
+- **Not yet implemented:** general frequency surveying; live/native I/Q capture; FM broadcast audio; SatDump orchestration/import; radiosondes; ML; local LLM; cloud accounts. The offline Laboratory accepts its documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio remains a single-channel bounded listener; multi-channel survey, recording and alert decoding are future work.
 
 ### Safety and honest evidence
 
@@ -76,7 +76,7 @@ OpenCode work remains **task-scoped and human-reviewed**: inspect installed soft
 
 1. **Task 005 — Exploration Profiles (implemented, pending independent review):** safe 433.92/315 MHz Wireless Sensor presets, honest hopping/dwell, bounded advanced settings, and effective settings in the Journal. **Its existing scope and specification remain unchanged.** [Task 005 specification](tasks/TASK_005_EXPLORATION_PROFILES.md).
 2. **Task 006 — NOAA Weather Radio:** the validated 162.450 MHz `rtl_fm`/PipeWire backend and Journal path are implemented, and the first *audible* RF Pokédex expedition has passed hardware acceptance. Select the XTR receiver, listen to real audio, stop safely, and save truthful settings/outcome. Begin with one known channel; optional seven-channel checking and alert decoding are later enhancements. [Task 006 experience specification](tasks/TASK_006_NOAA_WEATHER_RADIO.md).
-3. **Task 007 — Offline Spectrum Laboratory:** import known-format I/Q captures, produce validated FFT/waterfall measurements and establish reproducible evidence for ML experiments. This follows NOAA so we get a real field experience sooner.
+3. **Task 007 — Offline Spectrum Laboratory:** import known-format I/Q captures, produce validated FFT/waterfall measurements and establish reproducible evidence for ML experiments. Implemented and hardware-accepted with an authentic NOAA I/Q recording; this follows NOAA so we get a real field experience sooner.
 4. **Tasks 008–010 — Orbital / SatDump:** authentic artifact import, supervised offline processing, then live satellite expeditions as equipment and passes allow.
 5. **Tasks 011–012 — ML foundations and first validated ML-assisted discovery:** a first measured win; the [research plan](docs/ML_AI_RESEARCH_PLAN.md) retains **all seven** long-term ML/AI directions.
 
