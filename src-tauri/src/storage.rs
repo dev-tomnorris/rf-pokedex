@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-const SCHEMA_VERSION: i32 = 8;
+const SCHEMA_VERSION: i32 = 10;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -49,6 +49,7 @@ pub struct JournalSession {
     pub exit_code: Option<i32>,
     pub observation_count: i64,
     pub diagnostics: Vec<JournalDiagnostic>,
+    pub capture_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +119,7 @@ impl JournalStore {
             recover_incomplete(connection)?;
             Ok(())
         })?;
+        store.reconcile_unlinked_live_captures()?;
         Ok(store)
     }
 
@@ -206,7 +208,10 @@ impl JournalStore {
         requested_profile: &serde_json::Value,
         effective_plan: &serde_json::Value,
     ) -> Result<(), String> {
-        if !matches!(source_kind, "rtl_433_live" | "weather_radio_live") {
+        if !matches!(
+            source_kind,
+            "rtl_433_live" | "weather_radio_live" | "iq_capture_live"
+        ) {
             return Err(format!("unsupported journal source kind: {source_kind}"));
         }
         let receiver_json = serde_json::to_string(receiver)
@@ -234,10 +239,83 @@ impl JournalStore {
     ) -> Result<(), String> {
         let receiver_json = serde_json::to_string(receiver)
             .map_err(|error| format!("could not encode receiver snapshot: {error}"))?;
-        self.with_connection(|connection| connection.execute(
-            "UPDATE sessions SET started_at_ms = ?2, decoder_version = ?3, receiver_snapshot_json = ?4 WHERE run_id = ?1",
-            params![run_id, started_at_ms, decoder_version, receiver_json],
-        ).map(|_| ()).map_err(db_error))
+        self.with_connection(|connection| {
+            let updated = connection
+                .execute(
+                    "UPDATE sessions SET started_at_ms = ?2, decoder_version = ?3, receiver_snapshot_json = ?4 WHERE run_id = ?1 AND outcome IS NULL",
+                    params![run_id, started_at_ms, decoder_version, receiver_json],
+                )
+                .map_err(db_error)?;
+            if updated != 1 {
+                return Err(format!("journal session {run_id} was not pending when acquisition started"));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn set_capture_id(&self, run_id: &str, capture_id: &str) -> Result<(), String> {
+        self.with_connection(|connection| {
+            let updated = connection.execute(
+                "UPDATE sessions SET capture_id = ?2 WHERE run_id = ?1 AND source_kind = 'iq_capture_live' AND outcome IN ('ended','stopped')",
+                params![run_id, capture_id],
+            ).map_err(db_error)?;
+            if updated != 1 {
+                return Err("I/Q Journal session was not eligible for capture linking".into());
+            }
+            Ok(())
+        })
+    }
+
+    pub fn finalize_iq_capture(
+        &self,
+        run_id: &str,
+        capture_id: &str,
+        ended_at_ms: i64,
+        exit_code: Option<i32>,
+        diagnostics: &[String],
+    ) -> Result<(), String> {
+        self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            let capture_exists: Option<String> = transaction
+                .query_row(
+                    "SELECT capture_id FROM lab_captures WHERE capture_id = ?1 AND integrity = 'verified_at_import'",
+                    params![capture_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_error)?;
+            if capture_exists.is_none() {
+                return Err("verified Laboratory capture was not found during Journal finalization".into());
+            }
+            let started: Option<i64> = transaction
+                .query_row(
+                    "SELECT started_at_ms FROM sessions WHERE run_id = ?1 AND source_kind = 'iq_capture_live' AND outcome IS NULL",
+                    params![run_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_error)?
+                .flatten();
+            let duration = started.map(|value| ended_at_ms.saturating_sub(value));
+            let updated = transaction
+                .execute(
+                    "UPDATE sessions SET ended_at_ms = ?2, listening_duration_ms = ?3, outcome = 'ended', exit_code = ?4, capture_id = ?5 WHERE run_id = ?1 AND source_kind = 'iq_capture_live' AND outcome IS NULL",
+                    params![run_id, ended_at_ms, duration, exit_code, capture_id],
+                )
+                .map_err(db_error)?;
+            if updated != 1 {
+                return Err("I/Q Journal session was not pending during finalization".into());
+            }
+            for diagnostic in diagnostics {
+                transaction
+                    .execute(
+                        "INSERT INTO session_diagnostics (session_id, source, message, recorded_at_ms) SELECT ?1, 'terminal', ?2, ?3 WHERE (SELECT COUNT(*) FROM session_diagnostics WHERE session_id = ?1) < ?4",
+                        params![run_id, truncate(diagnostic, MAX_DIAGNOSTIC_BYTES), ended_at_ms, MAX_DIAGNOSTICS as i64],
+                    )
+                    .map_err(db_error)?;
+            }
+            transaction.commit().map_err(db_error)
+        })
     }
 
     pub fn record_observation(&self, observation: &LiveObservation) -> Result<(), String> {
@@ -288,7 +366,7 @@ impl JournalStore {
 
     pub fn list_sessions(&self) -> Result<Vec<JournalSession>, String> {
         self.with_connection(|connection| {
-            let mut statement = connection.prepare("SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, outcome, exit_code, observation_count, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json FROM sessions ORDER BY created_at_ms DESC").map_err(db_error)?;
+            let mut statement = connection.prepare("SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, outcome, exit_code, observation_count, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json, capture_id FROM sessions ORDER BY created_at_ms DESC").map_err(db_error)?;
             let rows = statement.query_map([], session_from_row).map_err(db_error)?;
             rows.map(|row| row.map_err(db_error).and_then(|session| self.attach_diagnostics(connection, session))).collect()
         })
@@ -296,7 +374,7 @@ impl JournalStore {
 
     pub fn get_session(&self, run_id: &str) -> Result<Option<JournalSessionDetail>, String> {
         self.with_connection(|connection| {
-            let session = connection.query_row("SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, outcome, exit_code, observation_count, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json FROM sessions WHERE run_id = ?1", params![run_id], session_from_row).optional().map_err(db_error)?;
+            let session = connection.query_row("SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, outcome, exit_code, observation_count, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json, capture_id FROM sessions WHERE run_id = ?1", params![run_id], session_from_row).optional().map_err(db_error)?;
             let Some(session) = session else { return Ok(None); };
             let session = self.attach_diagnostics(connection, session)?;
             let mut statement = connection.prepare("SELECT observation_id, session_id, line_number, raw_json, fields_json, source_kind, receipt_timestamp_ms, decoder_timestamp_json, model, protocol_json, configured_frequency_hz, reported_frequency_json, reported_rssi_json, reported_snr_json FROM observations WHERE session_id = ?1 ORDER BY line_number").map_err(db_error)?;
@@ -321,6 +399,23 @@ impl JournalStore {
         fs::create_dir_all(&directory)
             .map_err(|e| format!("could not create laboratory capture directory: {e}"))?;
         Ok(directory.join(format!("{capture_id}.iq")))
+    }
+
+    fn reconcile_unlinked_live_captures(&self) -> Result<(), String> {
+        let ids = self.with_connection(|connection| {
+            let mut statement = connection.prepare("SELECT capture_id, source_name FROM lab_captures WHERE source_name LIKE 'rtl_sdr live capture %' AND capture_id NOT IN (SELECT capture_id FROM sessions WHERE capture_id IS NOT NULL)").map_err(db_error)?;
+            statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()
+        })?;
+        for (id, source_name) in ids {
+            let Some(run_id) = source_name
+                .strip_prefix("rtl_sdr live capture ")
+                .and_then(|name| name.strip_suffix(".cu8"))
+            else {
+                continue;
+            };
+            self.with_connection(|connection| connection.execute("UPDATE sessions SET capture_id = ?2 WHERE run_id = ?1 AND source_kind = 'iq_capture_live' AND capture_id IS NULL", params![run_id, id]).map(|_| ()).map_err(db_error))?;
+        }
+        Ok(())
     }
 
     pub fn insert_lab_capture(&self, capture: &LabCapture) -> Result<(), String> {
@@ -580,7 +675,7 @@ fn migrate(connection: &Connection) -> Result<(), String> {
     }
     if version == 0 {
         let transaction = connection.unchecked_transaction().map_err(db_error)?;
-        transaction.execute_batch("CREATE TABLE sessions (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live')), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0); CREATE TABLE observations (observation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, line_number INTEGER NOT NULL, raw_json TEXT NOT NULL, fields_json TEXT NOT NULL, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), receipt_timestamp_ms INTEGER NOT NULL, decoder_timestamp_json TEXT, model TEXT, protocol_json TEXT, configured_frequency_hz INTEGER NOT NULL, reported_frequency_json TEXT, reported_rssi_json TEXT, reported_snr_json TEXT, UNIQUE(session_id, line_number)); CREATE TABLE session_diagnostics (diagnostic_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, source TEXT NOT NULL, message TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL); CREATE INDEX sessions_recent ON sessions(created_at_ms DESC); CREATE INDEX observations_session ON observations(session_id, line_number); CREATE INDEX diagnostics_session ON session_diagnostics(session_id, diagnostic_id); PRAGMA user_version = 1;").map_err(db_error)?;
+        transaction.execute_batch("CREATE TABLE sessions (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live','iq_capture_live')), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0); CREATE TABLE observations (observation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, line_number INTEGER NOT NULL, raw_json TEXT NOT NULL, fields_json TEXT NOT NULL, source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), receipt_timestamp_ms INTEGER NOT NULL, decoder_timestamp_json TEXT, model TEXT, protocol_json TEXT, configured_frequency_hz INTEGER NOT NULL, reported_frequency_json TEXT, reported_rssi_json TEXT, reported_snr_json TEXT, UNIQUE(session_id, line_number)); CREATE TABLE session_diagnostics (diagnostic_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, source TEXT NOT NULL, message TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL); CREATE INDEX sessions_recent ON sessions(created_at_ms DESC); CREATE INDEX observations_session ON observations(session_id, line_number); CREATE INDEX diagnostics_session ON session_diagnostics(session_id, diagnostic_id); PRAGMA user_version = 1;").map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
     }
     if version < 2 {
@@ -683,7 +778,7 @@ fn migrate(connection: &Connection) -> Result<(), String> {
         transaction.execute_batch(
             "DROP INDEX IF EXISTS sessions_recent;
              ALTER TABLE sessions RENAME TO sessions_v4;
-             CREATE TABLE sessions (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live')), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, profile_id TEXT NOT NULL, profile_version INTEGER NOT NULL, configured_frequencies_json TEXT NOT NULL, hopping INTEGER NOT NULL, dwell_seconds INTEGER, sample_rate_hz INTEGER, coverage_kind TEXT NOT NULL, coverage_note TEXT NOT NULL, requested_profile_json TEXT NOT NULL, effective_plan_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0);
+              CREATE TABLE sessions (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live','iq_capture_live')), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, profile_id TEXT NOT NULL, profile_version INTEGER NOT NULL, configured_frequencies_json TEXT NOT NULL, hopping INTEGER NOT NULL, dwell_seconds INTEGER, sample_rate_hz INTEGER, coverage_kind TEXT NOT NULL, coverage_note TEXT NOT NULL, requested_profile_json TEXT NOT NULL, effective_plan_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0);
              INSERT INTO sessions SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json, outcome, exit_code, observation_count FROM sessions_v4;
              DROP TABLE sessions_v4;
              CREATE INDEX sessions_recent ON sessions(created_at_ms DESC);
@@ -755,6 +850,97 @@ fn migrate(connection: &Connection) -> Result<(), String> {
             .execute_batch("PRAGMA user_version = 8;")
             .map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
+    }
+    if version < 9 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        let exists: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'capture_id'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        if exists == 0 {
+            transaction
+                .execute("ALTER TABLE sessions ADD COLUMN capture_id TEXT", [])
+                .map_err(db_error)?;
+        }
+        transaction
+            .execute_batch("PRAGMA user_version = 9;")
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    if version < 10 {
+        let preserved_indexes: Vec<String> = connection
+            .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'sessions' AND sql IS NOT NULL")
+            .map_err(db_error)?
+            .query_map([], |row| row.get(0))
+            .map_err(db_error)?
+            .map(|row| row.map_err(db_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        let preserved_triggers: Vec<String> = connection
+            .prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'sessions' AND sql IS NOT NULL")
+            .map_err(db_error)?
+            .query_map([], |row| row.get(0))
+            .map_err(db_error)?
+            .map(|row| row.map_err(db_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        connection
+            .pragma_update(None, "foreign_keys", "OFF")
+            .map_err(db_error)?;
+        let migration = (|| {
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            transaction
+                .execute_batch(
+                    "CREATE TABLE sessions_v10 (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live','iq_capture_live')), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, profile_id TEXT NOT NULL, profile_version INTEGER NOT NULL, configured_frequencies_json TEXT NOT NULL, hopping INTEGER NOT NULL, dwell_seconds INTEGER, sample_rate_hz INTEGER, coverage_kind TEXT NOT NULL, coverage_note TEXT NOT NULL, requested_profile_json TEXT NOT NULL, effective_plan_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0, capture_id TEXT);
+                     INSERT INTO sessions_v10 SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json, outcome, exit_code, observation_count, capture_id FROM sessions;
+                     DROP TABLE sessions;
+                     ALTER TABLE sessions_v10 RENAME TO sessions;
+                     PRAGMA user_version = 10;",
+                )
+                .map_err(db_error)?;
+            transaction
+                .execute_batch("CREATE INDEX sessions_recent ON sessions(created_at_ms DESC);")
+                .map_err(db_error)?;
+            for index in preserved_indexes {
+                if !index.contains("sessions_recent") {
+                    transaction.execute_batch(&index).map_err(db_error)?;
+                }
+            }
+            for trigger in preserved_triggers {
+                transaction.execute_batch(&trigger).map_err(db_error)?;
+            }
+            transaction.commit().map_err(db_error)
+        })();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .map_err(db_error)?;
+        migration?;
+        verify_database_integrity(connection)?;
+    }
+    Ok(())
+}
+
+fn verify_database_integrity(connection: &Connection) -> Result<(), String> {
+    let mut foreign_keys = connection
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(db_error)?;
+    if foreign_keys
+        .query([])
+        .map_err(db_error)?
+        .next()
+        .map_err(db_error)?
+        .is_some()
+    {
+        return Err("journal migration produced a foreign-key violation".into());
+    }
+    let integrity: String = connection
+        .pragma_query_value(None, "integrity_check", |row| row.get(0))
+        .map_err(db_error)?;
+    if integrity != "ok" {
+        return Err(format!(
+            "journal migration integrity check failed: {integrity}"
+        ));
     }
     Ok(())
 }
@@ -839,6 +1025,7 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalSession>
         exit_code: row.get(12)?,
         observation_count: row.get(13)?,
         diagnostics: Vec::new(),
+        capture_id: row.get(24)?,
     })
 }
 
@@ -1002,6 +1189,51 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].observation_count, 0);
         assert_eq!(sessions[0].outcome.as_deref(), Some("ended"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn fresh_database_accepts_iq_capture_source_kind() {
+        let path = temp_path("fresh-iq-source-kind");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let plan = serde_json::json!({
+            "engine": "rtl_sdr", "profileId": "iq_capture_cu8", "profileVersion": 1,
+            "frequenciesHz": [162350000], "hopping": false, "dwellSeconds": null,
+            "durationSeconds": 1, "sampleRateHz": 1024000,
+            "coverageKind": "fixed_center_frequency", "coverageNote": "fresh"
+        });
+        store
+            .create_session_with_metadata(
+                "fresh-iq",
+                "iq_capture_live",
+                "rtl_sdr",
+                &receiver(),
+                10,
+                162350000,
+                1,
+                &serde_json::json!({}),
+                &plan,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .get_session("fresh-iq")
+                .unwrap()
+                .unwrap()
+                .session
+                .source_kind,
+            "iq_capture_live"
+        );
+        drop(store);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        assert_eq!(reopened.list_sessions().unwrap().len(), 1);
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "integrity_check", |row| row.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
         let _ = fs::remove_file(path);
     }
 
@@ -1274,6 +1506,263 @@ mod tests {
     }
 
     #[test]
+    fn v8_schema_migrates_journal_and_laboratory_records_without_loss() {
+        let root = temp_path("v8-upgrade");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("journal.sqlite3");
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .unwrap();
+        connection.execute_batch(
+            "CREATE TABLE sessions (
+                run_id TEXT PRIMARY KEY,
+                source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live')),
+                created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER,
+                decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL,
+                max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER,
+                receiver_snapshot_json TEXT NOT NULL, profile_id TEXT NOT NULL, profile_version INTEGER NOT NULL,
+                configured_frequencies_json TEXT NOT NULL, hopping INTEGER NOT NULL, dwell_seconds INTEGER,
+                sample_rate_hz INTEGER, coverage_kind TEXT NOT NULL, coverage_note TEXT NOT NULL,
+                requested_profile_json TEXT NOT NULL, effective_plan_json TEXT NOT NULL,
+                outcome TEXT, exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE observations (
+                observation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE,
+                line_number INTEGER NOT NULL, raw_json TEXT NOT NULL, fields_json TEXT NOT NULL,
+                source_kind TEXT NOT NULL CHECK (source_kind = 'rtl_433_live'), receipt_timestamp_ms INTEGER NOT NULL,
+                decoder_timestamp_json TEXT, model TEXT, protocol_json TEXT, configured_frequency_hz INTEGER,
+                reported_frequency_json TEXT, reported_rssi_json TEXT, reported_snr_json TEXT,
+                UNIQUE(session_id, line_number)
+            );
+            CREATE TABLE discoveries (
+                discovery_id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT, evidence_label TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE discovery_observation_links (
+                discovery_id TEXT NOT NULL REFERENCES discoveries(discovery_id) ON DELETE CASCADE,
+                observation_id TEXT NOT NULL REFERENCES observations(observation_id) ON DELETE CASCADE,
+                evidence_label TEXT NOT NULL, PRIMARY KEY (discovery_id, observation_id)
+            );
+            CREATE TABLE session_diagnostics (
+                diagnostic_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE,
+                source TEXT NOT NULL, message TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE lab_captures (
+                capture_id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                source_kind TEXT NOT NULL CHECK (source_kind IN ('imported_real_user_declared','generated_synthetic_fixture')),
+                source_name TEXT NOT NULL, data_sha256 TEXT NOT NULL, data_bytes INTEGER NOT NULL,
+                datatype TEXT NOT NULL, sample_rate_hz REAL NOT NULL, center_frequency_hz REAL,
+                sample_count INTEGER NOT NULL, duration_seconds REAL NOT NULL, notes TEXT NOT NULL DEFAULT '',
+                imported_at_ms INTEGER NOT NULL, integrity TEXT NOT NULL,
+                interpretation_key TEXT NOT NULL DEFAULT '', parameter_corrections TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE INDEX sessions_recent ON sessions(created_at_ms DESC);
+            CREATE INDEX observations_session ON observations(session_id, line_number);
+            CREATE INDEX diagnostics_session ON session_diagnostics(session_id, diagnostic_id);
+            CREATE INDEX discoveries_recent ON discoveries(updated_at_ms DESC);
+            CREATE INDEX discovery_links_observation ON discovery_observation_links(observation_id);
+            CREATE INDEX lab_captures_recent ON lab_captures(imported_at_ms DESC);
+            CREATE INDEX lab_captures_interpretation ON lab_captures(interpretation_key);",
+        ).unwrap();
+        let receiver_json = serde_json::to_string(&receiver()).unwrap();
+        let requested = r#"{"profileId":"legacy"}"#;
+        let plan = r#"{"engine":"rtl_433","profileId":"wireless_433_fixed","profileVersion":1,"frequenciesHz":[433920000],"hopping":false,"dwellSeconds":null,"durationSeconds":60,"sampleRateHz":null,"coverageKind":"fixed","coverageNote":"legacy"}"#;
+        for (run_id, source_kind, decoder, frequency) in [
+            (
+                "legacy-noaa",
+                "weather_radio_live",
+                "rtl_fm + pw-play",
+                162450000_i64,
+            ),
+            ("legacy-sensor", "rtl_433_live", "rtl_433", 433920000_i64),
+        ] {
+            connection.execute(
+                "INSERT INTO sessions (run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json, outcome, exit_code, observation_count) VALUES (?1, ?2, 10, 11, 20, ?3, 'legacy-version', ?4, 60, 9, ?5, 'wireless_433_fixed', 1, '[433920000]', 0, NULL, NULL, 'fixed', 'legacy coverage', ?6, ?7, 'ended', 0, ?8)",
+                params![run_id, source_kind, decoder, frequency, receiver_json, requested, plan, if source_kind == "rtl_433_live" { 1 } else { 0 }],
+            ).unwrap();
+        }
+        connection.execute("INSERT INTO observations (observation_id, session_id, line_number, raw_json, fields_json, source_kind, receipt_timestamp_ms, model, configured_frequency_hz) VALUES ('legacy-sensor:1', 'legacy-sensor', 1, '{\"model\":\"legacy-meter\"}', '{\"model\":\"legacy-meter\"}', 'rtl_433_live', 12, 'legacy-meter', 433920000)", []).unwrap();
+        connection.execute("INSERT INTO session_diagnostics (session_id, source, message, recorded_at_ms) VALUES ('legacy-noaa', 'stderr', 'legacy audio stopped', 20)", []).unwrap();
+        connection.execute("INSERT INTO discoveries (discovery_id, title, note, evidence_label, created_at_ms, updated_at_ms) VALUES ('legacy-discovery', 'Legacy meter', 'keep this note', 'candidate', 13, 14)", []).unwrap();
+        connection.execute("INSERT INTO discovery_observation_links (discovery_id, observation_id, evidence_label) VALUES ('legacy-discovery', 'legacy-sensor:1', 'candidate')", []).unwrap();
+        let corrections = serde_json::to_string(&vec![crate::spectrum_lab::ParameterCorrection {
+            corrected_at_ms: 16,
+            previous_sample_rate_hz: 1_000_000.0,
+            sample_rate_hz: 1_024_000.0,
+            previous_center_frequency_hz: None,
+            center_frequency_hz: Some(162_350_000.0),
+            reason: "legacy correction".into(),
+        }])
+        .unwrap();
+        connection.execute("INSERT INTO lab_captures (capture_id, title, source_kind, source_name, data_sha256, data_bytes, datatype, sample_rate_hz, center_frequency_hz, sample_count, duration_seconds, notes, imported_at_ms, integrity, interpretation_key, parameter_corrections) VALUES ('legacy-capture', 'Legacy I/Q', 'imported_real_user_declared', 'legacy.cu8', 'legacy-sha', 8, 'cu8', 1024000, 162350000, 4, 0.00000390625, 'preserve this note', 15, 'verified_at_import', 'legacy-interpretation', ?1)", params![corrections]).unwrap();
+        let lab_dir = root.join("lab-captures");
+        fs::create_dir_all(&lab_dir).unwrap();
+        fs::write(
+            lab_dir.join("legacy-capture.iq"),
+            [1_u8, 2, 3, 4, 5, 6, 7, 8],
+        )
+        .unwrap();
+        connection.pragma_update(None, "user_version", 8).unwrap();
+        drop(connection);
+
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        assert_eq!(reopened.list_sessions().unwrap().len(), 2);
+        assert_eq!(
+            reopened
+                .get_session("legacy-noaa")
+                .unwrap()
+                .unwrap()
+                .session
+                .decoder_name,
+            "rtl_fm + pw-play"
+        );
+        assert_eq!(
+            reopened
+                .get_session("legacy-sensor")
+                .unwrap()
+                .unwrap()
+                .observations
+                .len(),
+            1
+        );
+        assert_eq!(
+            reopened
+                .get_session("legacy-noaa")
+                .unwrap()
+                .unwrap()
+                .session
+                .diagnostics[0]
+                .message,
+            "legacy audio stopped"
+        );
+        assert_eq!(
+            reopened
+                .get_discovery("legacy-discovery")
+                .unwrap()
+                .unwrap()
+                .observations
+                .len(),
+            1
+        );
+        let capture = reopened.get_lab_capture("legacy-capture").unwrap().unwrap();
+        assert_eq!(capture.notes, "preserve this note");
+        assert_eq!(capture.parameter_corrections.len(), 1);
+        assert_eq!(capture.parameter_corrections[0].reason, "legacy correction");
+        assert_eq!(
+            fs::read(lab_dir.join("legacy-capture.iq")).unwrap(),
+            [1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        let second = JournalStore::open_for_test(path.clone()).unwrap();
+        assert_eq!(second.list_sessions().unwrap().len(), 2);
+        assert_eq!(second.list_lab_captures().unwrap().len(), 1);
+        reopened.create_session_with_metadata(
+            "new-iq-after-v8",
+            "iq_capture_live",
+            "rtl_sdr",
+            &receiver(),
+            30,
+            162350000,
+            1,
+            &serde_json::json!({"profileId":"iq_capture_cu8"}),
+            &serde_json::json!({"engine":"rtl_sdr","profileId":"iq_capture_cu8","profileVersion":1,"frequenciesHz":[162350000],"hopping":false,"dwellSeconds":null,"durationSeconds":1,"sampleRateHz":1024000,"coverageKind":"fixed_center_frequency","coverageNote":"test"}),
+        ).unwrap();
+        assert_eq!(
+            reopened
+                .get_session("new-iq-after-v8")
+                .unwrap()
+                .unwrap()
+                .session
+                .source_kind,
+            "iq_capture_live"
+        );
+        let connection = Connection::open(&path).unwrap();
+        let mut foreign_keys = connection.prepare("PRAGMA foreign_key_check").unwrap();
+        assert!(foreign_keys.query([]).unwrap().next().unwrap().is_none());
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn v9_schema_migrates_existing_capture_link_column_before_iq_insertion() {
+        let path = temp_path("v9-iq-source-kind");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        store.create_session("legacy-v9", &receiver(), 10).unwrap();
+        drop(store);
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", "OFF")
+            .unwrap();
+        connection.execute_batch(
+            "CREATE TABLE sessions_v9 (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live')), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, profile_id TEXT NOT NULL, profile_version INTEGER NOT NULL, configured_frequencies_json TEXT NOT NULL, hopping INTEGER NOT NULL, dwell_seconds INTEGER, sample_rate_hz INTEGER, coverage_kind TEXT NOT NULL, coverage_note TEXT NOT NULL, requested_profile_json TEXT NOT NULL, effective_plan_json TEXT NOT NULL, outcome TEXT, exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0, capture_id TEXT);
+             INSERT INTO sessions_v9 SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json, outcome, exit_code, observation_count, capture_id FROM sessions;
+             DROP TABLE sessions;
+             ALTER TABLE sessions_v9 RENAME TO sessions;
+             CREATE INDEX sessions_recent ON sessions(created_at_ms DESC);
+             PRAGMA user_version = 9;",
+        ).unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .unwrap();
+        drop(connection);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        reopened.create_session_with_metadata(
+            "new-iq-after-v9",
+            "iq_capture_live",
+            "rtl_sdr",
+            &receiver(),
+            30,
+            162350000,
+            1,
+            &serde_json::json!({"profileId":"iq_capture_cu8"}),
+            &serde_json::json!({"engine":"rtl_sdr","profileId":"iq_capture_cu8","profileVersion":1,"frequenciesHz":[162350000],"hopping":false,"dwellSeconds":null,"durationSeconds":1,"sampleRateHz":1024000,"coverageKind":"fixed_center_frequency","coverageNote":"test"}),
+        ).unwrap();
+        assert_eq!(
+            reopened
+                .get_session("legacy-v9")
+                .unwrap()
+                .unwrap()
+                .session
+                .capture_id,
+            None
+        );
+        assert_eq!(
+            reopened
+                .get_session("new-iq-after-v9")
+                .unwrap()
+                .unwrap()
+                .session
+                .source_kind,
+            "iq_capture_live"
+        );
+        drop(reopened);
+        let second = JournalStore::open_for_test(path.clone()).unwrap();
+        assert_eq!(second.list_sessions().unwrap().len(), 2);
+        let connection = Connection::open(&path).unwrap();
+        let mut foreign_keys = connection.prepare("PRAGMA foreign_key_check").unwrap();
+        assert!(foreign_keys.query([]).unwrap().next().unwrap().is_none());
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "integrity_check", |row| row.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn v3_migration_converts_unknown_frequency_without_losing_links() {
         let path = temp_path("v3-frequency-migration");
         let connection = Connection::open(&path).unwrap();
@@ -1468,6 +1957,199 @@ mod tests {
             "inspect again"
         );
         assert!(reopened.get_session("existing-session").unwrap().is_some());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn iq_capture_finalization_links_verified_capture_atomically() {
+        let path = temp_path("iq-finalization");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let plan = serde_json::json!({
+            "engine": "rtl_sdr",
+            "profileId": "iq_capture_cu8",
+            "profileVersion": 1,
+            "frequenciesHz": [162350000],
+            "hopping": false,
+            "dwellSeconds": null,
+            "durationSeconds": 1,
+            "sampleRateHz": 1024000,
+            "coverageKind": "fixed_center_frequency",
+            "coverageNote": "fixture",
+            "provenanceNote": "fixture"
+        });
+        store
+            .create_session_with_metadata(
+                "iq-run",
+                "iq_capture_live",
+                "rtl_sdr",
+                &receiver(),
+                10,
+                162350000,
+                1,
+                &serde_json::json!({}),
+                &plan,
+            )
+            .unwrap();
+        store
+            .mark_started("iq-run", "rtl_sdr", &receiver(), 20)
+            .unwrap();
+        store
+            .insert_lab_capture(&LabCapture {
+                capture_id: "iq-capture".into(),
+                interpretation_key: "iq-capture".into(),
+                title: "fixture".into(),
+                source_kind: "imported_real_user_declared".into(),
+                source_name: "rtl_sdr live capture iq-run.cu8".into(),
+                data_sha256: "sha".into(),
+                data_bytes: 2,
+                datatype: "cu8".into(),
+                sample_rate_hz: 1024000.0,
+                center_frequency_hz: Some(162350000.0),
+                sample_count: 1,
+                duration_seconds: 0.000001,
+                notes: String::new(),
+                imported_at_ms: 30,
+                integrity: "verified_at_import".into(),
+                parameter_corrections: Vec::new(),
+            })
+            .unwrap();
+        store
+            .finalize_iq_capture("iq-run", "iq-capture", 40, Some(0), &[])
+            .unwrap();
+        let session = store.get_session("iq-run").unwrap().unwrap().session;
+        assert_eq!(session.capture_id.as_deref(), Some("iq-capture"));
+        assert_eq!(session.listening_duration_ms, Some(20));
+        assert_eq!(session.outcome.as_deref(), Some("ended"));
+        store
+            .create_session_with_metadata(
+                "iq-failed",
+                "iq_capture_live",
+                "rtl_sdr",
+                &receiver(),
+                50,
+                162350000,
+                1,
+                &serde_json::json!({}),
+                &plan,
+            )
+            .unwrap();
+        store
+            .mark_started("iq-failed", "rtl_sdr", &receiver(), 51)
+            .unwrap();
+        store
+            .finish_session(
+                "iq-failed",
+                "failed",
+                Some(7),
+                60,
+                &["rtl_sdr exited before a complete recording".into()],
+            )
+            .unwrap();
+        let failed = store.get_session("iq-failed").unwrap().unwrap();
+        assert_eq!(failed.session.outcome.as_deref(), Some("failed"));
+        assert_eq!(failed.session.exit_code, Some(7));
+        assert_eq!(
+            failed.session.diagnostics[0].message,
+            "rtl_sdr exited before a complete recording"
+        );
+        store
+            .create_session_with_metadata(
+                "iq-stopped",
+                "iq_capture_live",
+                "rtl_sdr",
+                &receiver(),
+                70,
+                162350000,
+                5,
+                &serde_json::json!({}),
+                &plan,
+            )
+            .unwrap();
+        store
+            .mark_started("iq-stopped", "rtl_sdr", &receiver(), 71)
+            .unwrap();
+        store
+            .finish_session(
+                "iq-stopped",
+                "stopped",
+                None,
+                72,
+                &["capture stopped by user".into()],
+            )
+            .unwrap();
+        drop(store);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let stopped = reopened.get_session("iq-stopped").unwrap().unwrap();
+        assert_eq!(stopped.session.outcome.as_deref(), Some("stopped"));
+        assert_eq!(stopped.session.capture_id, None);
+        assert_eq!(
+            stopped.session.diagnostics[0].message,
+            "capture stopped by user"
+        );
+        let connection = Connection::open(&path).unwrap();
+        let violations: Vec<(String, String, i64)> = connection
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert!(
+            violations.is_empty(),
+            "foreign key violations: {violations:?}"
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn restart_reconciles_verified_unlinked_iq_capture_without_deleting_it() {
+        let path = temp_path("iq-recovery");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let plan = serde_json::json!({
+            "engine": "rtl_sdr", "profileId": "iq_capture_cu8", "profileVersion": 1,
+            "frequenciesHz": [162350000], "hopping": false, "dwellSeconds": null,
+            "durationSeconds": 1, "sampleRateHz": 1024000, "coverageKind": "fixed_center_frequency",
+            "coverageNote": "fixture", "provenanceNote": "fixture"
+        });
+        store
+            .create_session_with_metadata(
+                "iq-recover",
+                "iq_capture_live",
+                "rtl_sdr",
+                &receiver(),
+                10,
+                162350000,
+                1,
+                &serde_json::json!({}),
+                &plan,
+            )
+            .unwrap();
+        store
+            .insert_lab_capture(&LabCapture {
+                capture_id: "iq-recovered-capture".into(),
+                interpretation_key: "iq-recovered-capture".into(),
+                title: "fixture".into(),
+                source_kind: "imported_real_user_declared".into(),
+                source_name: "rtl_sdr live capture iq-recover.cu8".into(),
+                data_sha256: "sha".into(),
+                data_bytes: 2,
+                datatype: "cu8".into(),
+                sample_rate_hz: 1024000.0,
+                center_frequency_hz: Some(162350000.0),
+                sample_count: 1,
+                duration_seconds: 0.000001,
+                notes: String::new(),
+                imported_at_ms: 20,
+                integrity: "verified_at_import".into(),
+                parameter_corrections: Vec::new(),
+            })
+            .unwrap();
+        drop(store);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let session = reopened.get_session("iq-recover").unwrap().unwrap().session;
+        assert_eq!(session.outcome.as_deref(), Some("interrupted"));
+        assert_eq!(session.capture_id.as_deref(), Some("iq-recovered-capture"));
+        assert_eq!(reopened.list_lab_captures().unwrap().len(), 1);
         let _ = fs::remove_file(path);
     }
 }

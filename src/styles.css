@@ -1495,6 +1495,9 @@ button:focus-visible {
 .live-empty, .live-error { display: grid; gap: 5px; margin-top: 18px; padding: 14px; border: 1px dashed #68765d; border-radius: 5px; color: #d4dfcf; font-size: 11px; line-height: 1.5; }
 .live-empty span, .live-error span { color: #9ba99e; }
 .live-error { border-color: #9a6854; color: #edbf9f; }
+.app-error-boundary { min-height: 100vh; display: grid; align-content: center; justify-items: start; gap: 14px; padding: 48px; background: #101612; color: #d4dfcf; }
+.app-error-boundary p { max-width: 540px; color: #9ba99e; }
+.app-error-boundary pre { max-width: min(760px, 90vw); overflow: auto; color: #edbf9f; white-space: pre-wrap; }
 .live-observation-list { display: grid; gap: 8px; margin-top: 18px; }
 .live-observation { border: 1px solid #35453f; border-radius: 5px; background: #12191a; padding: 12px 14px; }
 .live-observation summary { cursor: pointer; display: flex; justify-content: space-between; gap: 12px; color: #d6e2d6; font-size: 11px; }

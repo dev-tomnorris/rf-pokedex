@@ -209,6 +209,129 @@ describe("receiver scan panel", () => {
     expect(container.textContent).toContain("No active reception");
   });
 
+  it("exposes a separate bounded I/Q capture mode and sends the selected receiver parameters", async () => {
+    invokeMock.mockImplementation((command) => command === "list_rtl_sdr_receivers" ? Promise.resolve({ receivers: [{ index: 0, name: "Fake receiver", usb: { manufacturer: "Test", product: "Fake", serial: "IQ-1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "IQ-1", warning: null } }] }) : command === "start_iq_capture" ? Promise.resolve("iq-run") : Promise.resolve(undefined));
+    container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+    act(() => root?.render(<App />));
+    const getMode = () => [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
+    const mode = getMode();
+    act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.textContent).toContain("Center frequency is not the same as a channel frequency");
+    expect(container.textContent).toContain("162.350 MHz");
+    expect(container.textContent).toContain("1.024 MS/s");
+    expect(container.textContent).toContain("Estimated size");
+    expect(container.textContent).toContain("Select a receiver first");
+    expect(container.textContent).not.toContain("60 seconds requested");
+    expect(container.textContent).not.toContain("Live RTL-433 expedition");
+    expect(container.querySelector(".explore-workspace .iq-capture-panel")).toBeTruthy();
+    expect(container.querySelector(".source-grid .iq-capture-panel")).toBeNull();
+    const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => { scan?.click(); await Promise.resolve(); });
+    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => select?.click());
+    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+    expect(start).toBeTruthy();
+    await act(async () => { start?.click(); await Promise.resolve(); });
+    const call = invokeMock.mock.calls.find(([command]) => command === "start_iq_capture");
+    expect(call?.[1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ centerFrequencyHz: 162350000, durationSeconds: 5, sampleRateHz: 1024000 }) }));
+    act(() => { const currentMode = getMode(); currentMode.value = "wireless"; currentMode.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.textContent).toContain("Live RTL-433 expedition");
+    expect(container.textContent).toContain("60 seconds requested");
+    act(() => { const currentMode = getMode(); currentMode.value = "weather"; currentMode.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.textContent).toContain("NOAA Weather Radio");
+    expect(container.textContent).toContain("Audio path");
+    expect(container.querySelector(".iq-capture-panel")).toBeNull();
+  });
+
+  it("keeps Explore responsive after terminal I/Q delivery and ignores repeated completion", async () => {
+    let channel: { onmessage?: (event: unknown) => void } | undefined;
+    const receiver = { index: 0, name: "Fake receiver", usb: { manufacturer: "Test", product: "Fake", serial: "IQ-1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "IQ-1", warning: null } };
+    const capture = { captureId: "capture-1", interpretationKey: "capture-1", title: "Native rtl_sdr I/Q capture", sourceKind: "imported_real_user_declared", sourceName: "rtl_sdr live capture iq-run.cu8", dataSha256: "sha256", dataBytes: 20_480_000, datatype: "cu8", sampleRateHz: 1_024_000, centerFrequencyHz: 162_350_000, sampleCount: 10_240_000, durationSeconds: 10, notes: "", importedAtMs: 1, integrity: "verified_at_import", parameterCorrections: [] };
+    invokeMock.mockImplementation((command, args) => {
+      if (command === "list_rtl_sdr_receivers") return Promise.resolve({ receivers: [receiver] });
+      if (command === "start_iq_capture") {
+        channel = (args as { channel?: { onmessage?: (event: unknown) => void } }).channel;
+        channel?.onmessage?.({ event: "started", data: { runId: "iq-run", receiver, plan: { engine: "rtl_sdr", profileId: "iq_capture_cu8", profileVersion: 1, frequenciesHz: [162_350_000], durationSeconds: 10, sampleRateHz: 1_024_000, coverageKind: "fixed_center_frequency", coverageNote: "test", provenanceNote: "live" }, expectedBytes: 20_480_000 } });
+        channel?.onmessage?.({ event: "progress", data: { runId: "iq-run", bytes: 20_480_000, expectedBytes: 20_480_000 } });
+        const ended = { event: "ended", data: { runId: "iq-run", outcome: "ended", exitCode: 0, actualBytes: 20_480_000, expectedBytes: 20_480_000, capture, journalPersisted: true, journalError: null, diagnosticTail: ["native complete"] } };
+        channel?.onmessage?.(ended);
+        channel?.onmessage?.(ended);
+        return Promise.resolve("iq-run");
+      }
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+    act(() => root?.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
+    act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => { scan?.click(); await Promise.resolve(); });
+    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => select?.click());
+    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+    await act(async () => { start?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("completed");
+    expect(container.textContent?.match(/native complete/g)?.length).toBe(1);
+    expect(container.querySelector(".iq-capture-panel")).toBeTruthy();
+    const currentMode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
+    act(() => { currentMode.value = "wireless"; currentMode.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.textContent).toContain("Live RTL-433 expedition");
+  });
+
+  it("surfaces a malformed terminal update without marking the capture successful", async () => {
+    const receiver = { index: 0, name: "Fake receiver", usb: { manufacturer: "Test", product: "Fake", serial: "IQ-1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "IQ-1", warning: null } };
+    invokeMock.mockImplementation((command, args) => {
+      if (command === "list_rtl_sdr_receivers") return Promise.resolve({ receivers: [receiver] });
+      if (command === "start_iq_capture") {
+        const channel = (args as { channel?: { onmessage?: (event: unknown) => void } }).channel;
+        channel?.onmessage?.({ event: "ended", data: { runId: "iq-run", outcome: "ended" } });
+        return Promise.resolve("iq-run");
+      }
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+    act(() => root?.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
+    act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => { scan?.click(); await Promise.resolve(); });
+    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => select?.click());
+    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+    await act(async () => { start?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("failed");
+    expect(container.textContent).toContain("invalid lifecycle event");
+    expect(container.textContent).not.toContain("completed");
+  });
+
+  it("renders intentional early Stop as canceled with truthful partial byte counts", async () => {
+    const receiver = { index: 0, name: "Fake receiver", usb: { manufacturer: "Test", product: "Fake", serial: "IQ-1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "IQ-1", warning: null } };
+    invokeMock.mockImplementation((command, args) => {
+      if (command === "list_rtl_sdr_receivers") return Promise.resolve({ receivers: [receiver] });
+      if (command === "start_iq_capture") {
+        const channel = (args as { channel?: { onmessage?: (event: unknown) => void } }).channel;
+        channel?.onmessage?.({ event: "started", data: { runId: "iq-stop", receiver, plan: { engine: "rtl_sdr", profileId: "iq_capture_cu8", profileVersion: 1, frequenciesHz: [162350000], durationSeconds: 5, sampleRateHz: 1024000, coverageKind: "fixed_center_frequency", coverageNote: "test", provenanceNote: "live" }, expectedBytes: 10240000 } });
+        channel?.onmessage?.({ event: "ended", data: { runId: "iq-stop", outcome: "stopped", exitCode: null, actualBytes: 500, expectedBytes: 10240000, capture: null, journalPersisted: true, journalError: null, diagnosticTail: ["capture stopped by user"] } });
+        return Promise.resolve("iq-stop");
+      }
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+    act(() => root?.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
+    act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => { scan?.click(); await Promise.resolve(); });
+    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => select?.click());
+    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+    await act(async () => { start?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("MANUALLY STOPPED / CANCELED");
+    expect(container.textContent).toContain("500 of 10,240,000 bytes");
+    expect(container.textContent).not.toContain("The capture did not produce a verified Laboratory reference.");
+    expect(container.textContent).not.toContain("FAILED");
+  });
+
   it("explains technical controls and locks them after the decoder starts", async () => {
     let channel: { onmessage?: (event: unknown) => void } | undefined;
     invokeMock.mockImplementation((command, args) => {

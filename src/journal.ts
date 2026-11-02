@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ReceiverDescriptor } from "./receiverDiscovery";
 import type { ExplorationPlan, ExplorationProfileId, ExplorationProfileRequest } from "./liveExpedition";
+import type { CapturePlan } from "./iqCapture";
 
 export interface JournalDiagnostic {
   source: string;
@@ -10,7 +11,7 @@ export interface JournalDiagnostic {
 
 export interface JournalSession {
   runId: string;
-  sourceKind: "rtl_433_live" | "weather_radio_live";
+  sourceKind: "rtl_433_live" | "weather_radio_live" | "iq_capture_live";
   createdAtMs: number;
   startedAtMs: number | null;
   endedAtMs: number | null;
@@ -23,10 +24,10 @@ export interface JournalSession {
   hopping: boolean;
   dwellSeconds: number | null;
   sampleRateHz: number | null;
-  coverageKind: "fixed" | "sequential_hop";
+  coverageKind: "fixed" | "sequential_hop" | "fixed_center_frequency";
   coverageNote: string;
   requestedProfile: ExplorationProfileRequest;
-  effectivePlan: ExplorationPlan;
+  effectivePlan: ExplorationPlan | CapturePlan;
   maxDurationSeconds: number;
   listeningDurationMs: number | null;
   receiverSnapshot: ReceiverDescriptor;
@@ -34,6 +35,7 @@ export interface JournalSession {
   exitCode: number | null;
   observationCount: number;
   diagnostics: JournalDiagnostic[];
+  captureId: string | null;
 }
 
 export interface JournalObservation {

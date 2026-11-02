@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import sampleJsonl from "./fixtures/sample-observations.jsonl?raw";
 import emptyJsonl from "./fixtures/empty.jsonl?raw";
 import { parseSyntheticJsonl } from "./fixtureParser";
@@ -28,9 +28,29 @@ import { getWeatherRadioStatus, recoveredWeatherLiveState, startWeatherRadio, st
 import type { NormalizedObservation, ParseResult } from "./types";
 import { analyzeLabCapture, correctLabCaptureParameters, importLabFiles as importLabPaths, listLabCaptures, openSyntheticLabDemo, saveLabCaptureNotes, type LabAnalysis, type LabCapture } from "./spectrumLab";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { IQ_SAMPLE_RATE_HZ, NOAA_TUNING_FREQUENCY_HZ, startIqCapture, stopIqCapture, type CaptureEvent, type CaptureState } from "./iqCapture";
 
 type View = "explore" | "laboratory" | "collection" | "journal";
 type ReceiverStatus = "idle" | "loading" | "ready" | "error";
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("[RF Pokédex] React render failure", error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return <main className="app-error-boundary" role="alert"><h1>RF Pokédex needs to recover</h1><p>The last UI update failed. Saved Journal and Laboratory evidence were not changed.</p><button className="primary-button" onClick={() => this.setState({ error: null })}>Try the workspace again</button><details><summary>Developer error</summary><pre>{this.state.error.message}</pre></details></main>;
+    }
+    return this.props.children;
+  }
+}
 
 function liveErrorMessage(error: unknown): string {
   if (typeof error === "object" && error !== null && "message" in error) {
@@ -114,7 +134,13 @@ function App() {
   const [liveJournalError, setLiveJournalError] = useState<string | null>(null);
   const [profile, setProfile] = useState<ExplorationProfileRequest>({ profileId: "wireless_433_fixed" });
   const [livePlan, setLivePlan] = useState<ExplorationPlan | null>(null);
-  const [expeditionMode, setExpeditionMode] = useState<"wireless" | "weather">("wireless");
+  const [expeditionMode, setExpeditionMode] = useState<"wireless" | "weather" | "iq">("wireless");
+  const [captureState, setCaptureState] = useState<CaptureState>("idle");
+  const [captureFrequency, setCaptureFrequency] = useState(String(NOAA_TUNING_FREQUENCY_HZ));
+  const [captureDuration, setCaptureDuration] = useState<1 | 5 | 10>(5);
+  const [captureEvents, setCaptureEvents] = useState<string[]>([]);
+  const [captureBytes, setCaptureBytes] = useState({ actual: 0, expected: 0 });
+  const [captureResult, setCaptureResult] = useState<Extract<CaptureEvent, { event: "ended" }>["data"] | null>(null);
   const [weatherPlan, setWeatherPlan] = useState<WeatherRadioPlan | null>(null);
   const [weatherBackendVersion, setWeatherBackendVersion] = useState<string | null>(null);
   const [weatherAudioStatus, setWeatherAudioStatus] = useState<string | null>(null);
@@ -134,7 +160,17 @@ function App() {
   const [discoveryComposer, setDiscoveryComposer] = useState<JournalObservation[] | null>(null);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const liveRunRef = useRef<string | null>(null);
+  const captureRunRef = useRef<string | null>(null);
+  const captureTerminalRunRef = useRef<string | null>(null);
   const [, refreshElapsed] = useState(0);
+
+  useEffect(() => {
+    const onError = (event: ErrorEvent) => console.error("[RF Pokédex] WebView error", event.error ?? event.message);
+    const onRejection = (event: PromiseRejectionEvent) => console.error("[RF Pokédex] WebView unhandled rejection", event.reason);
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onRejection);
+    return () => { window.removeEventListener("error", onError); window.removeEventListener("unhandledrejection", onRejection); };
+  }, []);
 
   useEffect(() => {
     if (!liveStartupStartedAt || liveState === "completed" || liveState === "failed" || liveState === "cleanup_uncertain" || liveState === "idle") return;
@@ -197,6 +233,18 @@ function App() {
     setLabLoading(true); setLabError(null);
     try { const result = await analyzeLabCapture(capture.captureId, fft, window, start, hop); if (requestId === labRequestId.current) setLabAnalysis(result); } catch (error) { if (requestId === labRequestId.current) setLabError(laboratoryErrorMessage(error)); } finally { if (requestId === labRequestId.current) setLabLoading(false); }
   };
+  const openCapturedLab = async (captureId: string) => {
+    try {
+      const captures = await listLabCaptures();
+      setLabCaptures(captures);
+      const capture = captures.find((item) => item.captureId === captureId);
+      if (!capture) throw new Error("The completed I/Q capture is not present in the Laboratory catalog.");
+      setView("laboratory");
+      await analyzeLab(capture, 1024, "hann", 0);
+    } catch (error) {
+      setLabError(laboratoryErrorMessage(error));
+    }
+  };
   const importLabFiles = async (metadataPath?: string, dataPath?: string, rawFormat?: string, rawRate?: number, center?: number) => {
     if (!dataPath) return;
     setLabLoading(true); setLabError(null);
@@ -251,7 +299,34 @@ function App() {
      setWeatherPlan(null);
      setWeatherBackendVersion(null);
      setWeatherAudioStatus(null);
-     if (expeditionMode === "weather") {
+      if (expeditionMode === "iq") {
+        if (!selectedReceiver) return;
+         setCaptureState("preparing"); setCaptureEvents([]); setCaptureResult(null); setCaptureBytes({ actual: 0, expected: 0 }); captureRunRef.current = null; captureTerminalRunRef.current = null;
+         try {
+           const runId = await startIqCapture({ receiver: selectedReceiver, centerFrequencyHz: Number(captureFrequency), durationSeconds: captureDuration, sampleRateHz: IQ_SAMPLE_RATE_HZ }, (event) => {
+             if (captureRunRef.current && event.data.runId !== captureRunRef.current) return;
+             captureRunRef.current = event.data.runId;
+             if (event.event === "started") { setCaptureState("recording"); setLiveState("process_running"); setCaptureBytes({ actual: 0, expected: event.data.expectedBytes }); }
+             if (event.event === "progress") setCaptureBytes({ actual: event.data.bytes, expected: event.data.expectedBytes });
+             if (event.event === "stage" || event.event === "diagnostic") setCaptureEvents((current) => [...current, event.event === "stage" ? `[${event.data.stage}] ${event.data.message}` : `${event.data.stream}: ${event.data.message}`].slice(-12));
+             if (event.event === "ended") {
+               if (captureTerminalRunRef.current === event.data.runId) return;
+               captureTerminalRunRef.current = event.data.runId;
+               const successful = event.data.outcome === "ended" && event.data.journalPersisted && event.data.capture !== null;
+               const stopped = event.data.outcome === "stopped";
+               setCaptureResult(event.data);
+               setLiveEndedAt(Date.now());
+               setLiveState(stopped || successful ? "completed" : "failed");
+               if (event.data.capture) setLabCaptures((current) => [event.data.capture!, ...current.filter((item) => item.captureId !== event.data.capture!.captureId)]);
+               setCaptureState(successful ? "completed" : stopped ? "stopped" : "failed");
+               setCaptureBytes({ actual: event.data.actualBytes, expected: event.data.expectedBytes });
+               setCaptureEvents((current) => [...current, ...(successful || stopped ? [] : [event.data.journalError ?? "The capture did not produce a verified Laboratory reference."]), ...event.data.diagnosticTail].slice(-12));
+             }
+           }, (message) => { console.error("[RF Pokédex] I/Q capture event rejected", message); setCaptureState("failed"); setLiveState("failed"); setCaptureEvents((current) => [...current, message].slice(-12)); });
+         } catch (error) { setCaptureState("failed"); setLiveState("failed"); setCaptureEvents([liveErrorMessage(error)]); }
+        return;
+      }
+      if (expeditionMode === "weather") {
        try {
          const runId = await startWeatherRadio(selectedReceiver, 60, (event: WeatherEvent) => {
            if (liveRunRef.current && liveRunRef.current !== event.data.runId) return;
@@ -326,6 +401,7 @@ function App() {
   };
 
   const stopLive = async () => {
+    if (expeditionMode === "iq") { if (captureState === "preparing" || captureState === "recording") { setCaptureState("stopping"); try { await stopIqCapture(); } catch (error) { setCaptureState("failed"); setCaptureEvents([liveErrorMessage(error)]); } } return; }
     if (liveState !== "preparing" && liveState !== "starting_decoder" && liveState !== "process_running") return;
     setLiveState("stopping");
      try { await (expeditionMode === "weather" ? stopWeatherRadio() : stopLiveExpedition()); } catch (error) { setLiveState("failed"); setLiveDiagnostics([liveErrorMessage(error)]); }
@@ -389,7 +465,7 @@ function App() {
             <span className="no-hardware">
               <span className="status-ring" />
               {liveState === "process_running"
-                ? "Decoder process running · reception unestablished"
+                ? expeditionMode === "iq" ? "I/Q capture running · reception unestablished" : "Decoder process running · reception unestablished"
                 : liveState === "preparing"
                   ? "Preparing receiver"
                   : liveState === "starting_decoder"
@@ -400,6 +476,7 @@ function App() {
         </header>
 
         {view === "explore" && (
+          <>
           <Explore
             result={result}
             observations={observations}
@@ -434,10 +511,23 @@ function App() {
              weatherAudioStatus={weatherAudioStatus}
              onModeChange={(mode) => { setExpeditionMode(mode); setLivePlan(null); setWeatherPlan(null); setWeatherAudioStatus(null); }}
              onProfileChange={setProfile}
-            onStartLive={startLive}
-            onStopLive={stopLive}
-          />
-        )}
+             onStartLive={startLive}
+              onStopLive={stopLive}
+              captureState={captureState}
+              captureFrequency={captureFrequency}
+              captureDuration={captureDuration}
+              captureEvents={captureEvents}
+              captureBytes={captureBytes}
+              captureResult={captureResult}
+              onCaptureFrequency={setCaptureFrequency}
+              onCaptureDuration={setCaptureDuration}
+              onCaptureStart={startLive}
+              onCaptureStop={stopLive}
+              onCaptureLaboratory={(captureId) => { void openCapturedLab(captureId); }}
+              onCaptureJournal={() => setView("journal")}
+            />
+          </>
+         )}
         {view === "laboratory" && <Laboratory captures={labCaptures} analysis={labAnalysis} loading={labLoading} error={labError} onDemo={() => void openLabDemo()} onImport={importLabFiles} onAnalyze={(capture, fft, window, start, hop) => void analyzeLab(capture, fft, window, start, hop)} onSave={async (capture, title, notes) => { const saved = await saveLabCaptureNotes(capture.captureId, title, notes); setLabAnalysis((current) => current ? { ...current, capture: saved } : current); setLabCaptures((current) => current.map((item) => item.captureId === saved.captureId ? saved : item)); }} onCorrect={async (capture, rate, center, reason) => { const corrected = await correctLabCaptureParameters(capture.captureId, rate, center, reason); setLabCaptures((current) => current.map((item) => item.captureId === corrected.captureId ? corrected : item)); return corrected; }} />}
         {view === "collection" && (
           <Collection
@@ -458,10 +548,11 @@ function App() {
             error={journalError}
             detail={journalDetail}
             selectedRunId={selectedRunId}
-            onOpenSession={async (runId) => {
+             onOpenSession={async (runId) => {
               try { setSelectedRunId(runId); setJournalDetail(await getJournalSession(runId)); setJournalError(null); }
               catch (error) { setJournalError(journalErrorMessage(error)); }
-            }}
+             }}
+             onOpenCapture={async (captureId) => { try { const captures = await listLabCaptures(); setLabCaptures(captures); const capture = captures.find((item) => item.captureId === captureId); if (!capture) throw new Error("The linked Laboratory capture is missing."); setView("laboratory"); await analyzeLab(capture, 1024, "hann", 0); } catch (error) { setJournalError(laboratoryErrorMessage(error)); } }}
             onCreateDiscovery={setDiscoveryComposer}
             onLoad={() => loadFixture()}
             onLoadEmpty={() => loadFixture(emptyJsonl)}
@@ -529,7 +620,7 @@ function Laboratory({
   const [correctionCenter, setCorrectionCenter] = useState("");
   useEffect(() => { setNotes(analysis?.capture.notes ?? ""); setTitle(analysis?.capture.title ?? ""); setCorrectionRate(analysis ? String(analysis.capture.sampleRateHz) : ""); setCorrectionCenter(analysis?.capture.centerFrequencyHz === null || !analysis ? "" : String(analysis.capture.centerFrequencyHz)); }, [analysis?.capture.captureId]);
   const capture = analysis?.capture ?? captures[0] ?? null;
-  const sourceLabel = analysis?.capture.sourceKind === "generated_synthetic_fixture" ? "SYNTHETIC DEMO" : "IMPORTED REAL / USER-DECLARED";
+  const sourceLabel = analysis?.capture.sourceKind === "generated_synthetic_fixture" ? "SYNTHETIC DEMO" : analysis?.capture.sourceName.startsWith("rtl_sdr live capture ") ? "LIVE RTL-SDR CAPTURE" : "IMPORTED REAL / USER-DECLARED";
   const chooseSigmf = async () => {
     const metadata = await openFileDialog({ multiple: false, directory: false, filters: [{ name: "SigMF metadata", extensions: ["sigmf-meta", "json"] }] });
     if (typeof metadata !== "string") return;
@@ -548,7 +639,7 @@ function Laboratory({
       <article className="lab-card demo-card"><p className="eyebrow">LEARNING FIXTURE</p><h2>Deterministic two-tone burst</h2><p>Generated by Rust from known samples. It is useful for learning and tests, never a field recording or Collection evidence.</p><button className="secondary-button" onClick={onDemo} disabled={loading}>{loading ? "Computing…" : "Open labeled demo"} <span>⌬</span></button><span className="source-badge"><span className="source-dot" /> SYNTHETIC DEMO</span></article>
     </section>
     {error && <div className="live-error" role="alert"><strong>Laboratory operation failed.</strong><span>{error}</span></div>}
-    <section className="lab-card saved-captures" aria-labelledby="saved-captures-title"><div className="section-heading"><div><p className="eyebrow">PERSISTENT CATALOG</p><h2 id="saved-captures-title">Saved recordings <span className="heading-count">{captures.length}</span></h2></div><span className="muted-text">references survive restart</span></div>{captures.length ? <div className="saved-capture-list">{captures.map((item) => <button className={`saved-capture ${analysis?.capture.captureId === item.captureId ? "selected" : ""}`} key={item.captureId} onClick={() => { setStart(0); onAnalyze(item, 1024, "hann", 0); }}><span className={`saved-capture-kind ${item.sourceKind === "generated_synthetic_fixture" ? "synthetic-kind" : "real-kind"}`}>{item.sourceKind === "generated_synthetic_fixture" ? "SYNTHETIC DEMO" : "IMPORTED REAL / USER-DECLARED"}</span><strong>{item.title}</strong><span>{new Date(item.importedAtMs).toLocaleString()} · {item.datatype} · {item.sampleRateHz.toLocaleString()} Hz · {item.centerFrequencyHz === null ? "center unknown" : `${item.centerFrequencyHz.toLocaleString()} Hz`}</span><span>integrity: {item.integrity} · {item.dataBytes.toLocaleString()} bytes</span></button>)}</div> : <p className="saved-capture-empty">No saved recordings yet. Imported bytes and the synthetic demo appear here only after successful catalog insertion.</p>}</section>
+     <section className="lab-card saved-captures" aria-labelledby="saved-captures-title"><div className="section-heading"><div><p className="eyebrow">PERSISTENT CATALOG</p><h2 id="saved-captures-title">Saved recordings <span className="heading-count">{captures.length}</span></h2></div><span className="muted-text">references survive restart</span></div>{captures.length ? <div className="saved-capture-list">{captures.map((item) => <button className={`saved-capture ${analysis?.capture.captureId === item.captureId ? "selected" : ""}`} key={item.captureId} onClick={() => { setStart(0); onAnalyze(item, 1024, "hann", 0); }}><span className={`saved-capture-kind ${item.sourceKind === "generated_synthetic_fixture" ? "synthetic-kind" : "real-kind"}`}>{item.sourceKind === "generated_synthetic_fixture" ? "SYNTHETIC DEMO" : item.sourceName.startsWith("rtl_sdr live capture ") ? "LIVE RTL-SDR CAPTURE" : "IMPORTED REAL / USER-DECLARED"}</span><strong>{item.title}</strong><span>{new Date(item.importedAtMs).toLocaleString()} · {item.datatype} · {item.sampleRateHz.toLocaleString()} Hz · {item.centerFrequencyHz === null ? "center unknown" : `${item.centerFrequencyHz.toLocaleString()} Hz`}</span><span>integrity: {item.integrity} · {item.dataBytes.toLocaleString()} bytes</span></button>)}</div> : <p className="saved-capture-empty">No saved recordings yet. Imported bytes and the synthetic demo appear here only after successful catalog insertion.</p>}</section>
     {!analysis ? <div className="lab-empty"><div className="empty-glyph">⌬</div><h2>Import an I/Q recording</h2><p>Choose documented sample bytes or open the clearly labeled synthetic demonstration. No blank chart represents missing evidence.</p></div> : <>
       <section className="lab-card capture-summary"><div><span className="source-badge"><span className="source-dot" /> {sourceLabel}</span><h2>{analysis.capture.title}</h2><p>{analysis.capture.sourceName} · integrity {analysis.capture.integrity} · SHA-256 <code>{analysis.capture.dataSha256.slice(0, 20)}…</code></p></div><div className="capture-facts"><Fact label="Datatype" value={analysis.capture.datatype} /><Fact label="Samples" value={analysis.capture.sampleCount.toLocaleString()} /><Fact label="Rate" value={`${analysis.capture.sampleRateHz.toLocaleString()} Hz`} /><Fact label="Center" value={analysis.capture.centerFrequencyHz === null ? "Unknown · baseband" : `${analysis.capture.centerFrequencyHz.toLocaleString()} Hz`} /></div></section>
        <section className="lab-card lab-controls"><label>FFT size<select value={fft} onChange={(event) => { const next = Number(event.target.value); setFft(next); onAnalyze(analysis.capture, next, windowName, start); }}><option value="1024">1024</option><option value="2048">2048</option><option value="4096">4096</option></select><small>{analysis.binResolutionHz.toFixed(2)} Hz bins · {analysis.selectedDurationSeconds.toFixed(4)} s window</small></label><label>Window<select value={windowName} onChange={(event) => { setWindowName(event.target.value); onAnalyze(analysis.capture, fft, event.target.value, start); }}><option value="hann">Hann · lower leakage</option><option value="rectangular">Rectangular · narrow response</option></select><small>Hann reduces leakage; Rectangular preserves a narrower response but leaks more off-bin.</small></label><label>Position in recording (sample)<input type="number" min="0" max={Math.max(0, analysis.capture.sampleCount - fft)} value={start} onChange={(event) => setStart(Number(event.target.value))} onBlur={() => onAnalyze(analysis.capture, fft, windowName, start)} /><input aria-label="Position in recording time scrubber" type="range" min="0" max={Math.max(0, analysis.capture.sampleCount - fft)} value={Math.min(start, Math.max(0, analysis.capture.sampleCount - fft))} onChange={(event) => setStart(Number(event.target.value))} onBlur={() => onAnalyze(analysis.capture, fft, windowName, start)} /><small>{(start / analysis.capture.sampleRateHz).toFixed(4)} s start · use the scrubber to inspect another region</small></label><label>Hop / overlap<select value={analysis.hopSize} onChange={(event) => onAnalyze(analysis.capture, fft, windowName, start, Number(event.target.value))}><option value={Math.floor(fft / 2)}>{Math.floor(fft / 2)} · 50% overlap</option><option value={fft}>{fft} · no overlap</option></select><small>Temporal spacing between FFT frames; waterfall coverage is bounded to the displayed rows.</small></label><div className="lab-window-readout"><span>Selected waterfall interval</span><strong>{(analysis.waterfallStartSeconds ?? analysis.waterfallTimesSeconds[0] ?? 0).toFixed(4)}–{(analysis.waterfallEndSeconds ?? ((analysis.waterfallTimesSeconds.at(-1) ?? 0) + analysis.selectedDurationSeconds)).toFixed(4)} s</strong><small>bounded to {analysis.waterfall.length} frames; recording duration {analysis.capture.durationSeconds.toFixed(4)} s</small></div></section>
@@ -632,6 +723,18 @@ function Explore({
   onProfileChange,
   onStartLive,
   onStopLive,
+  captureState,
+  captureFrequency,
+  captureDuration,
+  captureEvents,
+  captureBytes,
+  captureResult,
+  onCaptureFrequency,
+  onCaptureDuration,
+  onCaptureStart,
+  onCaptureStop,
+  onCaptureLaboratory,
+  onCaptureJournal,
 }: {
   result: ParseResult | null;
   observations: NormalizedObservation[];
@@ -660,14 +763,26 @@ function Explore({
   liveJournalError: string | null;
   profile: ExplorationProfileRequest;
   plan: ExplorationPlan | null;
-  expeditionMode: "wireless" | "weather";
+   expeditionMode: "wireless" | "weather" | "iq";
   weatherPlan: WeatherRadioPlan | null;
   weatherBackendVersion: string | null;
   weatherAudioStatus: string | null;
-  onModeChange: (mode: "wireless" | "weather") => void;
+   onModeChange: (mode: "wireless" | "weather" | "iq") => void;
   onProfileChange: (profile: ExplorationProfileRequest) => void;
   onStartLive: () => void;
   onStopLive: () => void;
+  captureState: CaptureState;
+  captureFrequency: string;
+  captureDuration: 1 | 5 | 10;
+  captureEvents: string[];
+  captureBytes: { actual: number; expected: number };
+  captureResult: Extract<CaptureEvent, { event: "ended" }>['data'] | null;
+  onCaptureFrequency: (value: string) => void;
+  onCaptureDuration: (value: 1 | 5 | 10) => void;
+  onCaptureStart: () => void;
+  onCaptureStop: () => void;
+  onCaptureLaboratory: (captureId: string) => void;
+  onCaptureJournal: () => void;
 }) {
   return (
     <div className="page explore-page">
@@ -691,24 +806,24 @@ function Explore({
         <div>
           <strong>Live listening is bounded and evidence-first.</strong>
           <p>
-            Scan local RTL-SDR descriptors without opening a device. Then
-            Select a freshly observed receiver to run the supervised 60-second
-            decoder experiment. Synthetic replay remains separate.
+             {expeditionMode === "iq"
+               ? "Scan local RTL-SDR descriptors, select a receiver, and record a bounded raw cu8 window. Synthetic replay remains separate."
+               : "Scan local RTL-SDR descriptors without opening a device. Then select a freshly observed receiver to run the supervised 60-second decoder experiment. Synthetic replay remains separate."}
           </p>
         </div>
       </div>
 
-      <div className="explore-workspace">
-      <ReceiversPanel
+       <div className="explore-workspace">
+       <ReceiversPanel
         status={receiverStatus}
         scan={receiverScan}
         error={receiverError}
         selectedKey={selectedReceiverKey}
         onRefresh={onRefreshReceivers}
-        onSelect={onSelectReceiver}
-      />
+         onSelect={onSelectReceiver}
+       />
 
-      <LivePanel
+        {expeditionMode === "iq" ? <div className="iq-mode-workspace"><label className="live-field"><span>Exploration mode</span><select value={expeditionMode} onChange={(event) => onModeChange(event.target.value as "wireless" | "weather" | "iq")} disabled={captureState === "preparing" || captureState === "recording" || captureState === "stopping"}><option value="wireless">Wireless Sensors · rtl_433 JSON</option><option value="weather">Weather Radio · live NFM audio</option><option value="iq">I/Q Capture · raw cu8 evidence</option></select><small className="field-help">These modes use different backends and evidence contracts.</small></label>{captureState === "stopped" && <div className="live-empty" role="status"><strong>MANUALLY STOPPED / CANCELED</strong><span>Capture ended before the requested duration. {captureBytes.actual.toLocaleString()} of {captureBytes.expected.toLocaleString()} bytes were received. No verified Laboratory capture was created.</span></div>}<IqCapturePanel state={captureState} frequency={captureFrequency} duration={captureDuration} events={captureEvents} bytes={captureBytes} result={captureResult} receiver={selectedReceiver} onFrequency={onCaptureFrequency} onDuration={onCaptureDuration} onStart={onCaptureStart} onStop={onCaptureStop} onLaboratory={onCaptureLaboratory} onJournal={onCaptureJournal} /></div> : <LivePanel
         receiver={selectedReceiver}
         state={liveState}
         runId={liveRunId}
@@ -732,7 +847,7 @@ function Explore({
           onProfileChange={onProfileChange}
          onStart={onStartLive}
         onStop={onStopLive}
-      />
+       />}
       </div>
 
       <section className="source-grid" aria-label="Expedition sources">
@@ -769,11 +884,13 @@ function Explore({
             <span className="source-symbol muted">⌁</span>
             <span className="available">LIVE EXPERIMENT</span>
           </div>
-           <h2>{expeditionMode === "weather" ? "Live Weather Radio session" : "Live decoder evidence"}</h2>
-           <p>
-             {expeditionMode === "weather"
-               ? "The supervised rtl_fm and PipeWire session appears above. Audible reception still requires user confirmation."
-               : "Actual decoder observations appear above only while a supervised rtl_433 process is running. No spectrum or signal animation is shown."}
+            <h2>{expeditionMode === "weather" ? "Live Weather Radio session" : expeditionMode === "iq" ? "Native I/Q evidence" : "Live decoder evidence"}</h2>
+            <p>
+              {expeditionMode === "weather"
+                ? "The supervised rtl_fm and PipeWire session appears above. Audible reception still requires user confirmation."
+                : expeditionMode === "iq"
+                  ? "The bounded raw cu8 acquisition panel appears beside the receiver selection. Verified captures can be analyzed in the Laboratory."
+                : "Actual decoder observations appear above only while a supervised rtl_433 process is running. No spectrum or signal animation is shown."}
            </p>
           <button className="secondary-button" disabled>
             See the live expedition panel above <span>↗</span>
@@ -827,6 +944,12 @@ function Explore({
   );
 }
 
+function IqCapturePanel({ state, frequency, duration, events, bytes, result, receiver, onFrequency, onDuration, onStart, onStop, onLaboratory, onJournal }: { state: CaptureState; frequency: string; duration: 1 | 5 | 10; events: string[]; bytes: { actual: number; expected: number }; result: Extract<CaptureEvent, { event: "ended" }>["data"] | null; receiver: ReceiverDescriptor | null; onFrequency: (value: string) => void; onDuration: (value: 1 | 5 | 10) => void; onStart: () => void; onStop: () => void; onLaboratory: (captureId: string) => void; onJournal: () => void }) {
+  const active = state === "preparing" || state === "recording" || state === "stopping";
+  const expected = 2 * IQ_SAMPLE_RATE_HZ * duration;
+  return <section className="live-panel iq-capture-panel" aria-labelledby="iq-capture-title"><div className="live-heading"><div><p className="eyebrow">P1B / NATIVE RAW EVIDENCE</p><h2 id="iq-capture-title">I/Q Capture</h2><p>Record interleaved unsigned 8-bit complex samples (`cu8`) directly from the selected RTL-SDR. This is raw evidence, not a decoder or identification.</p></div><span className={`live-state live-state-${state}`}>{state.replaceAll("_", " ")}</span></div><div className="notice"><div className="notice-icon">i</div><div><strong>Center frequency is not the same as a channel frequency.</strong><p>The NOAA preset tunes the receiver at 162.350 MHz so a 162.450 MHz channel would appear as a +100 kHz offset within the sampled bandwidth. The app records what was sampled and does not claim a station was present.</p></div></div><div className="live-controls"><label className="live-field"><span>Center frequency (Hz)</span><input type="number" min="1" value={frequency} onChange={(event) => onFrequency(event.target.value)} disabled={active} /></label><button className="secondary-button" onClick={() => onFrequency(String(NOAA_TUNING_FREQUENCY_HZ))} disabled={active}>NOAA preset · tune 162.350 MHz</button><div className="live-fact"><span>Expected channel reference</span><strong>162.450 MHz · +100 kHz offset</strong></div><label className="live-field"><span>Duration</span><select value={duration} onChange={(event) => onDuration(Number(event.target.value) as 1 | 5 | 10)} disabled={active}><option value="1">1 second</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select></label><div className="live-fact"><span>Format / sample rate</span><strong>cu8 · 1.024 MS/s</strong></div><div className="live-fact"><span>Estimated size</span><strong>{expected.toLocaleString()} bytes</strong></div>{active ? <button className="stop-button" onClick={onStop}>Stop capture</button> : <button className="primary-button" onClick={onStart} disabled={!receiver}>{receiver ? "Start I/Q capture" : "Select a receiver first"}<span>→</span></button>}</div><p className="live-guidance">I/Q preserves paired amplitude/phase samples for later Laboratory FFT analysis. Sample rate sets the observable bandwidth and directly determines file size. One receiver cannot be shared with audio or decoder modes at the same time.</p>{bytes.expected > 0 && <p className="live-guidance">Progress: {bytes.actual.toLocaleString()} / {bytes.expected.toLocaleString()} bytes ({Math.min(100, Math.round(bytes.actual / bytes.expected * 100))}%).</p>}{result?.capture && result.outcome === "ended" && <div className="live-empty"><strong>Capture complete and integrity-checked.</strong><span>{result.capture.sampleCount.toLocaleString()} samples · {result.capture.dataBytes.toLocaleString()} bytes · {result.capture.sampleRateHz.toLocaleString()} Hz · center {result.capture.centerFrequencyHz?.toLocaleString()} Hz · SHA-256 {result.capture.dataSha256.slice(0, 16)}…</span><div className="lab-actions"><button className="secondary-button" onClick={onJournal}>View in Journal</button><button className="primary-button" onClick={() => onLaboratory(result.capture!.captureId)}>Analyze in Laboratory</button></div></div>}{events.length > 0 && <details className="live-diagnostics" open><summary>Capture diagnostics</summary>{events.map((item, index) => <code key={`${item}-${index}`}>{item}</code>)}</details>}</section>;
+}
+
 function LivePanel({
   receiver,
   state,
@@ -867,11 +990,11 @@ function LivePanel({
   liveJournalError: string | null;
   profile: ExplorationProfileRequest;
   plan: ExplorationPlan | null;
-  expeditionMode: "wireless" | "weather";
+   expeditionMode: "wireless" | "weather" | "iq";
   weatherPlan: WeatherRadioPlan | null;
   weatherBackendVersion: string | null;
   weatherAudioStatus: string | null;
-  onModeChange: (mode: "wireless" | "weather") => void;
+   onModeChange: (mode: "wireless" | "weather" | "iq") => void;
   onProfileChange: (profile: ExplorationProfileRequest) => void;
   onStart: () => void;
   onStop: () => void;
@@ -884,31 +1007,33 @@ function LivePanel({
       <div className="live-heading">
         <div>
           <p className="eyebrow">P1B / LIVE RECEIVER EXPERIMENT</p>
-          <h2 id="live-panel-title">{expeditionMode === "weather" ? "NOAA Weather Radio" : "Live RTL-433 expedition"}</h2>
-          <p>{expeditionMode === "weather" ? "162.450 MHz NFM voice through the verified rtl_fm + PipeWire path. Process liveness does not confirm audible reception." : "Temporary, real decoder output only. A quiet run is a valid result, not a failed decode."}</p>
+           <h2 id="live-panel-title">{expeditionMode === "weather" ? "NOAA Weather Radio" : expeditionMode === "iq" ? "I/Q Capture setup" : "Live RTL-433 expedition"}</h2>
+           <p>{expeditionMode === "weather" ? "162.450 MHz NFM voice through the verified rtl_fm + PipeWire path. Process liveness does not confirm audible reception." : expeditionMode === "iq" ? "Raw cu8 acquisition is shown beside the receiver selection. The decoder and audio modes remain separate." : "Temporary, real decoder output only. A quiet run is a valid result, not a failed decode."}</p>
         </div>
         <span className={`live-state live-state-${state}`}>{state.replaceAll("_", " ")}</span>
       </div>
       <div className="live-controls">
-         <label className="live-field"><span>Exploration mode</span><select value={expeditionMode} onChange={(event) => onModeChange(event.target.value as "wireless" | "weather")} disabled={active}><option value="wireless">Wireless Sensors · rtl_433 JSON</option><option value="weather">Weather Radio · live NFM audio</option></select><small className="field-help">These modes use different backends and evidence contracts.</small></label>
-         {expeditionMode === "weather" ? <>
+          <label className="live-field"><span>Exploration mode</span><select value={expeditionMode} onChange={(event) => onModeChange(event.target.value as "wireless" | "weather" | "iq")} disabled={active}><option value="wireless">Wireless Sensors · rtl_433 JSON</option><option value="weather">Weather Radio · live NFM audio</option><option value="iq">I/Q Capture · raw cu8 evidence</option></select><small className="field-help">These modes use different backends and evidence contracts.</small></label>
+          {expeditionMode === "iq" ? <div className="live-fact"><span>Acquisition</span><strong>rtl_sdr · raw cu8</strong></div> : expeditionMode === "weather" ? <>
            <div className="live-fact"><span>Frequency</span><strong>162.450 MHz</strong></div>
            <div className="live-fact"><span>Mode</span><strong>NFM voice</strong></div>
            <div className="live-fact"><span>Audio path</span><strong>rtl_fm → pw-play</strong></div>
-         </> : <>
+          </> : <>
          <label className="live-field"><span>Listening plan</span><select value={profile.profileId} onChange={(event) => onProfileChange({ ...profile, profileId: event.target.value as ExplorationProfileId })} disabled={active}><option value="wireless_433_fixed">433.92 MHz · fixed</option><option value="wireless_315_fixed">315 MHz · fixed</option><option value="wireless_315_433_hop">315 + 433.92 MHz · sequential hop</option></select><small className="field-help">Fixed listens on one configured frequency. Sequential hop visits one at a time.</small></label>
         <label className="live-field"><span>Duration (1–60 s)</span><input type="number" min="1" max="60" value={profile.durationSeconds ?? 60} onChange={(event) => onProfileChange({ ...profile, durationSeconds: Number(event.target.value) })} disabled={active} /></label>
          {profile.profileId === "wireless_315_433_hop" && <label className="live-field"><span>Dwell (1–600 s)</span><input type="number" min="1" max="600" value={profile.dwellSeconds ?? 10} onChange={(event) => onProfileChange({ ...profile, dwellSeconds: Number(event.target.value) })} disabled={active} /><small className="field-help">Listens to one frequency for approximately this long before moving. It cannot monitor both at once.</small></label>}
          <label className="live-field"><span>Sample rate</span><select value={profile.sampleRateHz ?? "default"} onChange={(event) => onProfileChange({ ...profile, sampleRateHz: event.target.value === "default" ? undefined : Number(event.target.value) })} disabled={active}><option value="default">250 kHz · standard</option><option value="250000">250 kHz · explicit</option><option value="1024000">1.024 MHz · wide</option></select><small className="field-help">I/Q samples per second; approximately sets RF bandwidth. 250 kS/s is standard. 1.024 MS/s is wider, not inherently better. <code>-s 250000</code> is passed explicitly.</small></label>
          </>}
          {expeditionMode === "weather" && <div className="live-fact"><span>Audio status</span><strong>{weatherAudioStatus ?? "Not started"}</strong></div>}
-         <div className="live-fact"><span>Effective center</span><strong>{expeditionMode === "weather" ? "162.450 MHz" : plan ? plan.frequenciesHz.map((frequency) => `${frequency / 1_000_000} MHz`).join(" → ") : "Validated at start"}</strong></div>
-        <div className="live-fact"><span>Effective duration</span><strong>{plan ? `${plan.durationSeconds} seconds` : `${profile.durationSeconds ?? 60} seconds requested`}</strong></div>
-         <div className="live-fact"><span>Effective sample rate</span><strong>{expeditionMode === "weather" ? "RF input not reported · 24 kHz audio" : plan ? (plan.sampleRateHz === null ? "Not reported" : `${plan.sampleRateHz / 1000} kHz · explicit`) : "Validated at start"}</strong></div>
-        <div className="live-fact"><span>Decoded observations</span><strong>{observations.length}</strong></div>
-        <div className="live-fact"><span>Startup elapsed</span><strong>{startupDuration.toFixed(1)} s</strong></div>
-        <div className="live-fact"><span>Listening elapsed</span><strong>{duration.toFixed(1)} s</strong></div>
-        {active ? <button className="stop-button" onClick={onStop}>Stop listening</button> : <button className="primary-button" onClick={onStart} disabled={!receiver}>{receiver ? "Start listening" : "Select a receiver first"}<span>→</span></button>}
+          {expeditionMode !== "iq" && <>
+            <div className="live-fact"><span>Effective center</span><strong>{expeditionMode === "weather" ? "162.450 MHz" : plan ? plan.frequenciesHz.map((frequency) => `${frequency / 1_000_000} MHz`).join(" → ") : "Validated at start"}</strong></div>
+            <div className="live-fact"><span>Effective duration</span><strong>{plan ? `${plan.durationSeconds} seconds` : `${profile.durationSeconds ?? 60} seconds requested`}</strong></div>
+            <div className="live-fact"><span>Effective sample rate</span><strong>{expeditionMode === "weather" ? "RF input not reported · 24 kHz audio" : plan ? (plan.sampleRateHz === null ? "Not reported" : `${plan.sampleRateHz / 1000} kHz · explicit`) : "Validated at start"}</strong></div>
+            <div className="live-fact"><span>Decoded observations</span><strong>{observations.length}</strong></div>
+            <div className="live-fact"><span>Startup elapsed</span><strong>{startupDuration.toFixed(1)} s</strong></div>
+            <div className="live-fact"><span>Listening elapsed</span><strong>{duration.toFixed(1)} s</strong></div>
+          </>}
+          {expeditionMode === "iq" ? <span className="muted-text">Use the I/Q Capture panel beside the receiver selection.</span> : active ? <button className="stop-button" onClick={onStop}>Stop listening</button> : <button className="primary-button" onClick={onStart} disabled={!receiver}>{receiver ? "Start listening" : "Select a receiver first"}<span>→</span></button>}
       </div>
       {!receiver && <p className="live-guidance">Choose an observed receiver above. Start is blocked until a current scan selection exists.</p>}
       {receiver && <p className="live-guidance">Selected: {receiver.usb.serial} · {receiver.usb.product ?? receiver.name ?? "descriptor not reported"}. Revalidation happens immediately before each start.</p>}
@@ -1247,6 +1372,7 @@ function JournalDetail({
   selectedObservations,
   onSelectObservation,
   onCreateDiscovery,
+  onOpenCapture,
 }: {
   detail: JournalSessionDetail;
   isWeather: boolean;
@@ -1254,6 +1380,7 @@ function JournalDetail({
   selectedObservations: JournalObservation[];
   onSelectObservation: (observationId: string, selected: boolean) => void;
   onCreateDiscovery: (observations: JournalObservation[]) => void;
+  onOpenCapture: (captureId: string) => void;
 }) {
   const session = detail.session;
   return (
@@ -1262,9 +1389,9 @@ function JournalDetail({
         <div>
           <span className="source-badge">
             <span className="source-dot" />
-            {isWeather ? "NOAA Weather Radio / rtl_fm" : "Real decoder / rtl_433"}
+             {session.sourceKind === "iq_capture_live" ? "Native RTL-SDR / cu8" : isWeather ? "NOAA Weather Radio / rtl_fm" : "Real decoder / rtl_433"}
           </span>
-          <h2>{isWeather ? "Weather Radio session" : "Expedition"} {session.runId}</h2>
+           <h2>{session.sourceKind === "iq_capture_live" ? "I/Q capture" : isWeather ? "Weather Radio session" : "Expedition"} {session.runId}</h2>
           <p>{journalOutcomeLabel(session.outcome)} · {isWeather ? "audio session" : `${detail.observations.length} saved observations`}</p>
         </div>
       </div>
@@ -1275,7 +1402,9 @@ function JournalDetail({
         <Stat label="Frequency" value={configuredFrequencyLabel(session.configuredFrequencyHz)} />
         <Stat label="Sample rate" value={isWeather ? "RF input not reported · 24 kHz audio" : session.sampleRateHz === null ? "Not reported" : `${session.sampleRateHz / 1000} kHz`} />
       </div>
-      {isWeather ? (
+      {session.sourceKind === "iq_capture_live" ? (
+        <div className="live-empty"><strong>Native I/Q capture linked to Laboratory.</strong><span>Capture reference: <code>{session.captureId ?? "not linked"}</code></span>{session.captureId && <button className="primary-button" onClick={() => onOpenCapture(session.captureId!)}>Analyze in Laboratory</button>}</div>
+      ) : isWeather ? (
         <div className="live-empty">
           <strong>Audio session status: user confirmation required</strong>
           <span>Process and PipeWire lifecycle are persisted below; they do not establish that NOAA speech was heard.</span>
@@ -1323,6 +1452,7 @@ function Journal({
   selectedRunId,
   onOpenSession,
   onCreateDiscovery,
+  onOpenCapture,
   onLoad,
   onLoadEmpty,
 }: {
@@ -1334,6 +1464,7 @@ function Journal({
   selectedRunId: string | null;
   onOpenSession: (runId: string) => void;
   onCreateDiscovery: (observations: JournalObservation[]) => void;
+  onOpenCapture: (captureId: string) => void;
   onLoad: () => void;
   onLoadEmpty: () => void;
 }) {
@@ -1355,10 +1486,10 @@ function Journal({
          <div className="section-heading"><div><p className="eyebrow">REAL RECEIVER SESSIONS</p><h2>Saved expeditions <span className="heading-count">{sessions.length}</span></h2></div></div>
          {sessions.map((session) => <button className={`journal-session-card ${selectedRunId === session.runId ? "selected" : ""}`} key={session.runId} onClick={() => onOpenSession(session.runId)}>
            <div><strong>{journalOutcomeLabel(session.outcome)}</strong><span>{new Date(session.createdAtMs).toLocaleString()}</span></div>
-              <div><span>{session.sourceKind === "weather_radio_live" ? "NOAA Weather Radio" : (session.receiverSnapshot.usb.product ?? session.receiverSnapshot.name ?? "Receiver descriptor not reported")}</span><span>{session.sourceKind === "weather_radio_live" ? "voice audio session" : `${session.observationCount} decoded observation${session.observationCount === 1 ? "" : "s"}`}</span><span>{session.effectivePlan?.frequenciesHz?.map((frequency) => `${frequency / 1_000_000} MHz`).join(" → ") ?? configuredFrequencyLabel(session.configuredFrequencyHz)}</span><span>{session.sourceKind === "weather_radio_live" ? "NFM / PipeWire" : (session.effectivePlan?.coverageKind?.replace("_", " ") ?? "fixed")}</span></div><code>EXPEDITION ID · {session.runId}</code>
+               <div><span>{session.sourceKind === "weather_radio_live" ? "NOAA Weather Radio" : session.sourceKind === "iq_capture_live" ? "Native RTL-SDR I/Q capture" : (session.receiverSnapshot.usb.product ?? session.receiverSnapshot.name ?? "Receiver descriptor not reported")}</span><span>{session.sourceKind === "weather_radio_live" ? "voice audio session" : session.sourceKind === "iq_capture_live" ? `${session.captureId ? "Laboratory linked" : "Laboratory link not confirmed"} · cu8` : `${session.observationCount} decoded observation${session.observationCount === 1 ? "" : "s"}`}</span><span>{session.effectivePlan?.frequenciesHz?.map((frequency) => `${frequency / 1_000_000} MHz`).join(" → ") ?? configuredFrequencyLabel(session.configuredFrequencyHz)}</span><span>{session.sourceKind === "weather_radio_live" ? "NFM / PipeWire" : session.sourceKind === "iq_capture_live" ? "1.024 MS/s raw samples" : (session.effectivePlan?.coverageKind?.replace("_", " ") ?? "fixed")}</span></div><code>EXPEDITION ID · {session.runId}</code>
          </button>)}
       </section> : <div className="journal-sheet"><div className="journal-note"><span>↳</span><p>No saved real expeditions yet. A real session is recorded even when the decoder produces zero valid JSON objects.</p></div></div>}
-       {detail && <JournalDetail detail={detail} isWeather={detail.session.sourceKind === "weather_radio_live"} selectedObservationIds={selectedObservationIds} selectedObservations={selectedObservations} onSelectObservation={(observationId, selected) => setSelectedObservationIds((current) => selected ? [...current, observationId] : current.filter((id) => id !== observationId))} onCreateDiscovery={onCreateDiscovery} />}
+        {detail && <JournalDetail detail={detail} isWeather={detail.session.sourceKind === "weather_radio_live"} selectedObservationIds={selectedObservationIds} selectedObservations={selectedObservations} onSelectObservation={(observationId, selected) => setSelectedObservationIds((current) => selected ? [...current, observationId] : current.filter((id) => id !== observationId))} onCreateDiscovery={onCreateDiscovery} onOpenCapture={onOpenCapture} />}
       <section className="journal-sheet">
         <div className="journal-header">
           <div className="journal-symbol">◒</div>
@@ -1618,4 +1749,6 @@ function ObservationDetail({
   );
 }
 
-export default App;
+export default function AppRoot() {
+  return <AppErrorBoundary><App /></AppErrorBoundary>;
+}

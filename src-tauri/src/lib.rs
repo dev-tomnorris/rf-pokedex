@@ -1,3 +1,4 @@
+mod iq_capture;
 mod live_rtl433;
 mod receiver_discovery;
 mod receiver_ownership;
@@ -34,12 +35,27 @@ pub fn run() {
             app.manage(
                 weather_radio::WeatherRadioManager::with_storage_and_ownership(journal, ownership),
             );
+            let capture_journal = app.state::<storage::JournalStore>().inner().clone();
+            app.manage(iq_capture::IqCaptureManager::with_storage_and_ownership(
+                capture_journal,
+                app.state::<receiver_ownership::ReceiverOwnership>()
+                    .inner()
+                    .clone(),
+            ));
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
                         .level(log::LevelFilter::Info)
                         .build(),
                 )?;
+                #[cfg(debug_assertions)]
+                {
+                    if std::env::var_os("RF_POKEDEX_OPEN_DEVTOOLS").is_some() {
+                        if let Some(window) = app.get_webview_window("main") {
+                            window.open_devtools();
+                        }
+                    }
+                }
             }
             Ok(())
         })
@@ -51,6 +67,8 @@ pub fn run() {
             weather_radio::start_weather_radio,
             weather_radio::stop_weather_radio,
             weather_radio::get_weather_radio_status,
+            iq_capture::start_iq_capture,
+            iq_capture::stop_iq_capture,
             storage::list_journal_sessions,
             storage::get_journal_session,
             storage::list_discoveries,
@@ -72,6 +90,7 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             weather_radio::shutdown(&app.state::<weather_radio::WeatherRadioManager>());
             live_rtl433::shutdown(&app.state::<live_rtl433::DecoderManager>());
+            iq_capture::shutdown(&app.state::<iq_capture::IqCaptureManager>());
         }
     });
 }
