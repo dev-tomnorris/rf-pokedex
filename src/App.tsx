@@ -30,8 +30,9 @@ import { analyzeLabCapture, correctLabCaptureParameters, importLabFiles as impor
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { IQ_SAMPLE_RATE_HZ, NOAA_TUNING_FREQUENCY_HZ, startIqCapture, stopIqCapture, type CaptureEvent, type CaptureState } from "./iqCapture";
 import { proposeCaptureCenter, startDiscoverySurvey, stopDiscoverySurvey, type SurveyCandidate, type SurveyEvent, type SurveyWindow } from "./discovery";
+import { addResearchEntry, archiveInvestigation, createCollectionSpecimen, createInvestigation, getInvestigation, linkInvestigationEvidence, listCollectionSpecimens, listInvestigationEvidence, listInvestigations, updateInvestigation, type CollectionSpecimen, type EvidenceInput, type EvidenceReference, type Investigation, type InvestigationDetail, type EntryType, type IdentityStatus, type HypothesisStatus } from "./research";
 
-type View = "explore" | "laboratory" | "collection" | "journal";
+type View = "explore" | "laboratory" | "collection" | "journal" | "investigations";
 type ReceiverStatus = "idle" | "loading" | "ready" | "error";
 type SurveyProfile = "fm_broadcast" | "noaa_weather" | "manual";
 
@@ -190,6 +191,12 @@ function App() {
   const [discoveryDetail, setDiscoveryDetail] = useState<DiscoveryDetail | null>(null);
   const [discoveryComposer, setDiscoveryComposer] = useState<JournalObservation[] | null>(null);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [investigations, setInvestigations] = useState<Investigation[]>([]);
+  const [investigationsLoaded, setInvestigationsLoaded] = useState(false);
+  const [investigationDetail, setInvestigationDetail] = useState<InvestigationDetail | null>(null);
+  const [investigationEvidence, setInvestigationEvidence] = useState<EvidenceReference[]>([]);
+  const [investigationError, setInvestigationError] = useState<string | null>(null);
+  const [collectionSpecimens, setCollectionSpecimens] = useState<CollectionSpecimen[]>([]);
   const liveRunRef = useRef<string | null>(null);
   const captureRunRef = useRef<string | null>(null);
   const captureTerminalRunRef = useRef<string | null>(null);
@@ -250,6 +257,20 @@ function App() {
     void listDiscoveries().then((items) => { if (active) { setDiscoveries(items); setDiscoveriesLoaded(true); setDiscoveryError(null); } }).catch((error) => { if (active) setDiscoveryError(journalErrorMessage(error)); });
     return () => { active = false; };
   }, [view, journalDetail]);
+
+  useEffect(() => {
+    if (view !== "investigations" && view !== "collection") return;
+    let active = true;
+    void Promise.all([listInvestigations(), listCollectionSpecimens()]).then(([items, specimens]) => {
+      if (active) { setInvestigations(items ?? []); setCollectionSpecimens(specimens ?? []); setInvestigationsLoaded(true); setInvestigationError(null); }
+    }).catch((error) => { if (active) setInvestigationError(journalErrorMessage(error)); });
+    return () => { active = false; };
+  }, [view]);
+
+  useEffect(() => {
+    if (view !== "investigations") return;
+    void listInvestigationEvidence().then((items) => setInvestigationEvidence(items ?? [])).catch((error) => setInvestigationError(journalErrorMessage(error)));
+  }, [view]);
 
   useEffect(() => {
     if (view !== "laboratory") return;
@@ -487,13 +508,26 @@ function App() {
             count={result ? observations.length : undefined}
           />
            <NavItem
-             active={view === "collection"}
-            onClick={() => setView("collection")}
-            icon="✦"
-            label="Collection"
-            count={discoveriesLoaded && discoveries.length > 0 ? discoveries.length : undefined}
+             active={view === "laboratory"}
+             onClick={() => setView("laboratory")}
+             icon="⌬"
+             label="Laboratory"
+             count={labCaptures.length || undefined}
            />
-          <NavItem active={view === "laboratory"} onClick={() => setView("laboratory")} icon="⌬" label="Laboratory" count={labCaptures.length || undefined} />
+           <NavItem
+             active={view === "investigations"}
+             onClick={() => setView("investigations")}
+             icon="✎"
+             label="Investigations"
+             count={investigationsLoaded && investigations.length > 0 ? investigations.length : undefined}
+           />
+           <NavItem
+             active={view === "collection"}
+             onClick={() => setView("collection")}
+             icon="✦"
+             label="Collection"
+             count={discoveriesLoaded && discoveries.length > 0 ? discoveries.length : undefined}
+           />
           <NavItem
             active={view === "journal"}
             onClick={() => setView("journal")}
@@ -602,7 +636,7 @@ function App() {
           </>
          )}
         {view === "laboratory" && <Laboratory captures={labCaptures} analysis={labAnalysis} loading={labLoading} error={labError} onDemo={() => void openLabDemo()} onImport={importLabFiles} onAnalyze={(capture, fft, window, start, hop) => void analyzeLab(capture, fft, window, start, hop)} onSave={async (capture, title, notes) => { const saved = await saveLabCaptureNotes(capture.captureId, title, notes); setLabAnalysis((current) => current ? { ...current, capture: saved } : current); setLabCaptures((current) => current.map((item) => item.captureId === saved.captureId ? saved : item)); }} onCorrect={async (capture, rate, center, reason) => { const corrected = await correctLabCaptureParameters(capture.captureId, rate, center, reason); setLabCaptures((current) => current.map((item) => item.captureId === corrected.captureId ? corrected : item)); return corrected; }} />}
-        {view === "collection" && (
+         {view === "collection" && (
           <Collection
             discoveries={discoveries}
             sampleObservations={observations}
@@ -610,9 +644,14 @@ function App() {
             error={discoveryError}
             onLoad={() => setView("journal")}
             onSelect={async (discoveryId) => { try { setDiscoveryDetail(await getDiscovery(discoveryId)); } catch (error) { setDiscoveryError(journalErrorMessage(error)); } }}
-            onSelectSynthetic={setSelected}
-          />
-        )}
+             onSelectSynthetic={setSelected}
+             specimens={collectionSpecimens}
+             investigations={investigations}
+             onOpenInvestigation={async (investigationId) => { try { setInvestigationDetail(await getInvestigation(investigationId)); setInvestigationError(null); setView("investigations"); } catch (error) { setInvestigationError(journalErrorMessage(error)); } }}
+             onRefresh={() => { void Promise.all([listDiscoveries(), listCollectionSpecimens()]).then(([items, specimens]) => { setDiscoveries(items); setCollectionSpecimens(specimens); }); }}
+           />
+         )}
+         {view === "investigations" && <Investigations investigations={investigations} specimens={collectionSpecimens} detail={investigationDetail} evidence={investigationEvidence} error={investigationError} onSelect={async (id) => { try { setInvestigationDetail(await getInvestigation(id)); setInvestigationError(null); } catch (error) { setInvestigationError(journalErrorMessage(error)); } }} onCreated={async () => { setInvestigations(await listInvestigations()); setInvestigationsLoaded(true); }} onRefresh={async () => { setInvestigations(await listInvestigations()); setInvestigationEvidence(await listInvestigationEvidence()); }} onCollection={async (request) => { await createCollectionSpecimen(request); setCollectionSpecimens(await listCollectionSpecimens()); }} onOpenCollection={() => setView("collection")} onOpenJournal={async (runId) => { try { setSelectedRunId(runId); setJournalDetail(await getJournalSession(runId)); setJournalError(null); setView("journal"); } catch (error) { setJournalError(journalErrorMessage(error)); } }} onOpenSurvey={async (runId) => { try { setSelectedRunId(runId); setJournalDetail(await getJournalSession(runId)); setJournalError(null); setView("journal"); } catch (error) { setJournalError(journalErrorMessage(error)); } }} onOpenCapture={async (captureId) => { try { const captures = await listLabCaptures(); setLabCaptures(captures); const capture = captures.find((item) => item.captureId === captureId); if (!capture) throw new Error("The linked Laboratory capture is missing."); setView("laboratory"); await analyzeLab(capture, 1024, "hann", 0); } catch (error) { setLabError(laboratoryErrorMessage(error)); } }} />}
         {view === "journal" && (
           <Journal
             result={result}
@@ -1467,6 +1506,96 @@ function ObservationCard({
   );
 }
 
+function Investigations({ investigations, specimens, detail, evidence, error, onSelect, onCreated, onRefresh, onCollection, onOpenCollection, onOpenJournal, onOpenSurvey, onOpenCapture }: {
+  investigations: Investigation[]; specimens: CollectionSpecimen[]; detail: InvestigationDetail | null; evidence: EvidenceReference[]; error: string | null;
+  onSelect: (id: string) => void; onCreated: () => Promise<void>; onRefresh: () => Promise<void>;
+  onCollection: (request: { name: string; identityStatus: "unidentified" | "tentative"; notes?: string; classification?: string; investigationId?: string; evidence: EvidenceInput[] }) => Promise<void>;
+  onOpenCollection: () => void;
+  onOpenJournal: (runId: string) => void;
+  onOpenSurvey: (runId: string) => void;
+  onOpenCapture: (captureId: string) => void;
+}) {
+  const [showCreate, setShowCreate] = useState(false);
+  const [title, setTitle] = useState("Activity near 97.7 MHz");
+  const [description, setDescription] = useState("");
+  const [frequency, setFrequency] = useState("97700000");
+  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>("unknown");
+  const [selectedEvidence, setSelectedEvidence] = useState<EvidenceInput[]>([]);
+  const [entryType, setEntryType] = useState<EntryType>("note");
+  const [entryBody, setEntryBody] = useState("");
+  const [hypothesisStatus, setHypothesisStatus] = useState<HypothesisStatus>("untested");
+  const [specimenName, setSpecimenName] = useState("");
+  const [specimenStatus, setSpecimenStatus] = useState<"unidentified" | "tentative">("unidentified");
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [showEvidencePicker, setShowEvidencePicker] = useState(false);
+  const [evidenceQuery, setEvidenceQuery] = useState("");
+  const [evidenceFilter, setEvidenceFilter] = useState("all");
+  const [evidenceOutcome, setEvidenceOutcome] = useState("all");
+  const [showCuration, setShowCuration] = useState(false);
+  const [curated, setCurated] = useState(false);
+  const existingSpecimen = detail ? specimens.find((item) => item.investigationId === detail.investigation.investigationId) : undefined;
+  const toggleEvidence = (item: EvidenceReference) => setSelectedEvidence((current) => current.some((e) => e.sourceType === item.sourceType && e.sourceId === item.sourceId) ? current.filter((e) => !(e.sourceType === item.sourceType && e.sourceId === item.sourceId)) : [...current, { sourceType: item.sourceType, sourceId: item.sourceId }]);
+  const linkedEvidence = detail?.evidence ?? [];
+  const availableEvidence = evidence.filter((item) => item.available && !linkedEvidence.some((linked) => linked.sourceType === item.sourceType && linked.sourceId === item.sourceId));
+  const filteredEvidence = availableEvidence
+    .filter((item) => {
+      const query = evidenceQuery.trim().toLowerCase();
+      const normalizedQuery = query.replace(/[^0-9]/g, "");
+      const frequencyText = item.frequencyHz ? `${item.frequencyHz} ${(item.frequencyHz / 1_000_000).toFixed(6)} ${(item.frequencyHz / 1_000_000).toFixed(3)}` : "";
+      const haystack = `${item.title} ${item.summary} ${item.quality} ${item.sourceType} ${item.sourceId} ${frequencyText} ${item.recordedAtMs ? new Date(item.recordedAtMs).toLocaleString() : ""}`.toLowerCase();
+      const matchesType = evidenceFilter === "all" || item.sourceType === evidenceFilter;
+      const outcome = `${item.summary} ${item.quality}`.toLowerCase();
+      const matchesOutcome = evidenceOutcome === "all" || outcome.includes(evidenceOutcome);
+      const matchesText = !query || haystack.includes(query) || (normalizedQuery.length >= 4 && frequencyText.replace(/[^0-9]/g, "").includes(normalizedQuery));
+      return matchesType && matchesOutcome && matchesText;
+    })
+    .sort((left, right) => {
+      const target = detail?.investigation.frequencyHz;
+      const distance = (item: EvidenceReference) => target != null && item.frequencyHz != null ? Math.abs(item.frequencyHz - target) : Number.MAX_SAFE_INTEGER;
+      const outcomeRank = (item: EvidenceReference) => {
+        const outcome = `${item.summary} ${item.quality}`.toLowerCase();
+        if (outcome.includes("completed") || outcome.includes("success")) return 0;
+        if (outcome.includes("in progress")) return 1;
+        if (outcome.includes("stopped")) return 2;
+        if (outcome.includes("failed") || outcome.includes("error")) return 3;
+        return 1;
+      };
+      const outcomeDelta = outcomeRank(left) - outcomeRank(right);
+      if (outcomeDelta !== 0) return outcomeDelta;
+      const distanceDelta = distance(left) - distance(right);
+      if (distanceDelta !== 0) return distanceDelta;
+      return (right.recordedAtMs ?? 0) - (left.recordedAtMs ?? 0);
+    });
+  const sourceLabel = (sourceType: string) => sourceType === "survey_candidate" ? "Survey" : sourceType === "lab_capture" ? "I/Q capture" : sourceType === "observation" ? "Decoder observation" : "Journal session";
+  const evidenceDate = (timestamp: number | null) => timestamp ? new Date(timestamp).toLocaleDateString() : "date unknown";
+  const openEvidence = (item: EvidenceReference) => {
+    if (!item.available) return;
+    if (item.sourceType === "lab_capture") onOpenCapture(item.sourceId);
+    else if (item.sourceType === "survey_candidate" && item.surveyRunId) onOpenSurvey(item.surveyRunId);
+    else if (item.sourceType === "journal_session") onOpenJournal(item.journalRunId ?? item.sourceId);
+    else if (item.sourceType === "observation" && item.journalRunId) onOpenJournal(item.journalRunId);
+  };
+  const evidenceIsNavigable = (item: EvidenceReference) => item.available && (item.sourceType === "lab_capture" || (item.sourceType === "survey_candidate" && Boolean(item.surveyRunId)) || item.sourceType === "journal_session" || (item.sourceType === "observation" && Boolean(item.journalRunId)));
+  const create = async () => { try { const id = await createInvestigation({ title, description, frequencyHz: frequency ? Number(frequency) : undefined, identityStatus, evidence: selectedEvidence }); await onCreated(); onSelect(id); setShowCreate(false); setFeedback("Investigation saved with original evidence references."); } catch (caught) { setFeedback(journalErrorMessage(caught)); } };
+  const addEntry = async () => { if (!detail || !entryBody.trim()) return; try { await addResearchEntry(detail.investigation.investigationId, { entryType, body: entryBody, hypothesisStatus: entryType === "hypothesis" ? hypothesisStatus : undefined }); setEntryBody(""); await onRefresh(); onSelect(detail.investigation.investigationId); setFeedback("Timestamped entry saved."); } catch (caught) { setFeedback(journalErrorMessage(caught)); } };
+  const attach = async () => { if (!detail || !selectedEvidence.length) return; try { await linkInvestigationEvidence(detail.investigation.investigationId, selectedEvidence); await onRefresh(); onSelect(detail.investigation.investigationId); setFeedback("Evidence link saved; the source record was not copied."); } catch (caught) { setFeedback(journalErrorMessage(caught)); } };
+  const curate = async () => { if (!detail || !specimenName.trim() || !detail.evidence.some((item) => item.available)) return; try { await onCollection({ name: specimenName, identityStatus: specimenStatus, investigationId: detail.investigation.investigationId, notes: `Curated from investigation ${detail.investigation.title}.`, evidence: detail.evidence.filter((item) => item.available).map((item) => ({ sourceType: item.sourceType, sourceId: item.sourceId })) }); setSpecimenName(""); setCurated(true); setFeedback("Specimen saved. It links to this investigation and keeps its identity uncertain."); } catch (caught) { setFeedback(journalErrorMessage(caught)); } };
+  const rename = async () => { if (!detail) return; const next = window.prompt("Rename investigation", detail.investigation.title)?.trim(); if (!next || next === detail.investigation.title) return; try { await updateInvestigation(detail.investigation.investigationId, { title: next, description: detail.investigation.description ?? undefined, frequencyHz: detail.investigation.frequencyHz ?? undefined, rangeStartHz: detail.investigation.rangeStartHz ?? undefined, rangeEndHz: detail.investigation.rangeEndHz ?? undefined, identityStatus: detail.investigation.identityStatus }); await onRefresh(); onSelect(detail.investigation.investigationId); } catch (caught) { setFeedback(journalErrorMessage(caught)); } };
+  return <div className="page investigations-page"><div className="page-heading"><div><p className="eyebrow">RESEARCH NOTEBOOK / 007D-A</p><h1>Investigations.</h1><p className="lede">Keep measured evidence, human notes and uncertainty together. Nothing here automatically identifies a transmitter.</p></div><button className="primary-button" onClick={() => setShowCreate(true)}>New investigation <span>+</span></button></div>
+    {error && <div className="live-error" role="alert"><strong>Notebook read failed.</strong><span>{error}</span></div>}
+    {feedback && <div className="notice" role="status"><div className="notice-icon">i</div><div>{feedback}</div></div>}
+    <div className="research-layout"><section className="research-list"><div className="section-heading"><div><p className="eyebrow">HUMAN RESEARCH</p><h2>Open notebook <span className="heading-count">{investigations.length}</span></h2></div></div>{investigations.length ? investigations.map((item) => <button className={`journal-session-card ${detail?.investigation.investigationId === item.investigationId ? "selected" : ""}`} key={item.investigationId} onClick={() => onSelect(item.investigationId)}><div><strong>{item.identityStatus.toUpperCase()} · {item.archived ? "ARCHIVED" : "ACTIVE"}</strong><span>{new Date(item.updatedAtMs).toLocaleString()}</span></div><div><span>{item.title}</span><span>{item.evidenceCount} evidence · {item.entryCount} entries</span><span>{item.frequencyHz ? `${(item.frequencyHz / 1_000_000).toFixed(3)} MHz` : "frequency unknown"}</span></div><code>{item.investigationId}</code></button>) : <EmptyState title="Start with an unknown" text="Create a notebook for a real survey, capture or decoder session. Similar frequencies are not linked automatically." action="Create investigation" onAction={() => setShowCreate(true)} compact />}</section>
+      <section className="research-detail">{detail ? <><div className="journal-sheet"><div className="journal-header"><div><span className="source-badge real-source-badge"><span className="source-dot" /> HUMAN RESEARCH / OFFLINE</span><h2>{detail.investigation.title}</h2><p>{detail.investigation.identityStatus} identity · updated {new Date(detail.investigation.updatedAtMs).toLocaleString()}</p></div><div><button className="text-button" onClick={() => void rename()}>Rename</button><button className="text-button" onClick={() => void archiveInvestigation(detail.investigation.investigationId, !detail.investigation.archived).then(onRefresh)}>{detail.investigation.archived ? "Restore" : "Archive"}</button></div></div>{detail.investigation.description && <p className="journal-note">{detail.investigation.description}</p>}<div className="stats-row"><Stat label="Evidence" value={detail.evidence.length} /><Stat label="Entries" value={detail.entries.length} /><Stat label="Guide" value={detail.fieldGuideVersion} /><Stat label="Identity" value="Not automatic" /></div></div>
+         <section className="lab-card field-guide-panel"><p className="eyebrow">FIELD GUIDE · {detail.fieldGuideVersion}</p><h2>What did I learn?</h2>{linkedEvidence.length === 0 ? <div className="guide-empty"><strong>Attach authentic evidence to ground this guide.</strong><p>These explanations are generated from saved survey, capture or decoder metadata. With no linked record, RF Pokédex will not manufacture a finding.</p><button className="secondary-button" onClick={() => setShowEvidencePicker(true)}>Attach evidence</button></div> : <div className="guide-grid">{detail.fieldGuide.map((card) => <article key={card.ruleId}><h3>{card.title}</h3><p><strong>Measured</strong> {card.measured}</p><p><strong>May suggest</strong> {card.maySuggest}</p><p><strong>Unknown</strong> {card.unknown}</p><p><strong>Next experiment</strong> {card.nextExperiment}</p></article>)}</div>}</section>
+        <section className="lab-card"><div className="section-heading"><div><p className="eyebrow">CHRONOLOGICAL NOTES</p><h2>Research entries</h2></div></div>{detail.entries.length ? <div className="research-entries">{detail.entries.map((entry) => <article key={entry.entryId}><div><strong>{entry.entryType}</strong><span>{new Date(entry.createdAtMs).toLocaleString()}</span>{entry.hypothesisStatus && <span>{entry.hypothesisStatus}</span>}</div><p>{entry.body}</p></article>)}</div> : <p className="muted-text">No entries yet. Record what was observed before deciding what it means.</p>}<div className="research-entry-form"><select value={entryType} onChange={(event) => setEntryType(event.target.value as EntryType)}><option value="note">Note</option><option value="observation">Observation</option><option value="hypothesis">Hypothesis</option><option value="question">Question</option><option value="conclusion">Conclusion</option></select>{entryType === "hypothesis" && <select value={hypothesisStatus} onChange={(event) => setHypothesisStatus(event.target.value as HypothesisStatus)}><option value="untested">Untested</option><option value="supported">Supported</option><option value="contradicted">Contradicted</option><option value="inconclusive">Inconclusive</option></select>}<textarea value={entryBody} onChange={(event) => setEntryBody(event.target.value)} rows={3} placeholder="What did you measure, wonder, or learn?"/><button className="secondary-button" onClick={() => void addEntry()} disabled={!entryBody.trim()}>Add timestamped entry</button></div></section>
+          <section className="lab-card evidence-section"><div className="section-heading"><div><p className="eyebrow">AUTHENTIC REFERENCES</p><h2>Evidence <span className="heading-count">{linkedEvidence.length}</span></h2></div><button className="secondary-button compact-button" onClick={() => setShowEvidencePicker(true)}>Attach evidence</button></div>{linkedEvidence.length ? <div className="evidence-list">{linkedEvidence.map((item) => { const navigable = evidenceIsNavigable(item); return <article className={navigable ? "evidence-reference-card navigable" : "evidence-reference-card"} key={`${item.sourceType}:${item.sourceId}`} role={navigable ? "button" : undefined} tabIndex={navigable ? 0 : undefined} onClick={navigable ? () => openEvidence(item) : undefined} onKeyDown={navigable ? (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openEvidence(item); } } : undefined}><div><strong>{item.title}</strong><span>{sourceLabel(item.sourceType)} · {item.available ? item.quality : "unavailable"}</span></div><p>{item.summary}{item.frequencyHz ? ` · ${(item.frequencyHz / 1_000_000).toFixed(6)} MHz` : ""} · {evidenceDate(item.recordedAtMs)}</p><code>{item.sourceId}</code>{item.available && item.sourceType === "journal_session" && <button className="text-button evidence-open-link" onClick={(event) => { event.stopPropagation(); onOpenJournal(item.journalRunId ?? item.sourceId); }}>Open Journal</button>}{item.available && item.sourceType === "survey_candidate" && item.surveyRunId && <button className="text-button evidence-open-link" onClick={(event) => { event.stopPropagation(); onOpenSurvey(item.surveyRunId!); }}>Open Survey</button>}{item.available && item.sourceType === "observation" && item.journalRunId && <button className="text-button evidence-open-link" onClick={(event) => { event.stopPropagation(); onOpenJournal(item.journalRunId!); }}>Open Journal</button>}{item.available && item.sourceType === "lab_capture" && <button className="text-button evidence-open-link" onClick={(event) => { event.stopPropagation(); onOpenCapture(item.sourceId); }}>Open Laboratory</button>}</article>; })}</div> : <p className="muted-text">No evidence linked. Attach a real survey, verified I/Q capture or decoder observation to begin grounded interpretation.</p>}</section>
+          {linkedEvidence.some((item) => item.available) && <section className="lab-card curation-section"><div className="section-heading"><div><p className="eyebrow">OPTIONAL / HUMAN DECISION</p><h2>Collect a specimen</h2></div><span className="muted-text">not automatic</span></div>{existingSpecimen || curated ? <div className="curation-saved"><strong>{existingSpecimen ? `Already in Collection as “${existingSpecimen.name}” (${existingSpecimen.identityStatus}).` : "Saved as an unidentified/tentative specimen."}</strong><button className="text-button" onClick={onOpenCollection}>View in Collection</button></div> : !showCuration ? <><p className="lab-footnote">Collection is a personal shelf for a research discovery, not a list of measurements. It will save your name, uncertainty, investigation link and authentic evidence references.</p><button className="secondary-button" onClick={() => setShowCuration(true)}>Review for Collection</button></> : <div className="research-entry-form"><label className="form-label">Specimen name<input value={specimenName} onChange={(event) => setSpecimenName(event.target.value)} placeholder="e.g. Evening band activity" /></label><label className="form-label">Identity status<select value={specimenStatus} onChange={(event) => setSpecimenStatus(event.target.value as "unidentified" | "tentative")}><option value="unidentified">Unidentified</option><option value="tentative">Tentative</option></select></label><p className="lab-footnote">This saves a link back to <strong>{detail.investigation.title}</strong>. It does not rename the signal, prove a transmitter, or copy I/Q bytes.</p><div className="curation-actions"><button className="text-button" onClick={() => setShowCuration(false)}>Cancel</button><button className="primary-button" onClick={() => void curate()} disabled={!specimenName.trim()}>Save specimen</button></div></div>}</section>}
+      </> : <EmptyState title="Choose an investigation" text="Your notebook keeps evidence references, entries and grounded explanations together. Similar frequencies are never linked without your choice." compact />}</section></div>
+     {showCreate && <div className="detail-backdrop" role="presentation" onClick={() => setShowCreate(false)}><aside className="detail-sheet composer-sheet" role="dialog" aria-modal="true" aria-labelledby="investigation-create-title" onClick={(event) => event.stopPropagation()}><button className="close-button" onClick={() => setShowCreate(false)} aria-label="Close investigation form">×</button><p className="eyebrow">NEW RESEARCH ACTIVITY</p><h2 id="investigation-create-title">Create investigation</h2><label className="form-label">Title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160}/></label><label className="form-label">Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={3} placeholder="What are you trying to understand?"/></label><div className="raw-import-fields"><label>Frequency (Hz)<input value={frequency} onChange={(event) => setFrequency(event.target.value)} placeholder="unknown"/></label><label>Starting identity<select value={identityStatus} onChange={(event) => setIdentityStatus(event.target.value as IdentityStatus)}><option value="unknown">Unknown / unconfirmed</option><option value="tentative">Tentative</option></select></label></div><p className="lab-footnote">Attach evidence after creation. Synthetic fixtures and the synthetic Laboratory demo are not eligible.</p><button className="primary-button" onClick={() => void create()} disabled={!title.trim()}>Save investigation <span>→</span></button></aside></div>}
+     {showEvidencePicker && detail && <div className="detail-backdrop" role="presentation" onClick={() => setShowEvidencePicker(false)}><aside className="detail-sheet evidence-picker-sheet" role="dialog" aria-modal="true" aria-labelledby="evidence-picker-title" onClick={(event) => event.stopPropagation()}><div className="picker-header"><div><p className="eyebrow">CHOOSE SAVED REAL RECORDS</p><h2 id="evidence-picker-title">Attach evidence</h2><p className="detail-lede">{detail.investigation.frequencyHz ? `Prioritised near ${(detail.investigation.frequencyHz / 1_000_000).toFixed(3)} MHz. ` : ""}Search by frequency, date, source or outcome. Similar frequencies do not imply a shared transmitter.</p></div><button className="close-button" onClick={() => setShowEvidencePicker(false)} aria-label="Close evidence picker">×</button></div><div className="evidence-picker-controls"><label className="form-label">Search<input value={evidenceQuery} onChange={(event) => setEvidenceQuery(event.target.value)} placeholder="97.7 MHz, 97700000, survey…" autoFocus /></label><label className="form-label">Source<select value={evidenceFilter} onChange={(event) => setEvidenceFilter(event.target.value)}><option value="all">All eligible sources</option><option value="survey_candidate">Survey</option><option value="lab_capture">I/Q capture</option><option value="observation">Decoder observation</option><option value="journal_session">Journal session</option></select></label><label className="form-label">Outcome<select value={evidenceOutcome} onChange={(event) => setEvidenceOutcome(event.target.value)}><option value="all">Any outcome</option><option value="completed">Completed</option><option value="stopped">Stopped</option><option value="failed">Failed</option><option value="in progress">In progress</option></select></label></div><div className="picker-results" aria-live="polite">{filteredEvidence.slice(0, 60).map((item) => <label className="picker-result" key={`${item.sourceType}:${item.sourceId}`}><input type="checkbox" checked={selectedEvidence.some((selected) => selected.sourceType === item.sourceType && selected.sourceId === item.sourceId)} onChange={() => toggleEvidence(item)} /><span><strong>{item.title}</strong><small>{sourceLabel(item.sourceType)} · {item.summary} · {evidenceDate(item.recordedAtMs)}{item.frequencyHz ? ` · ${(item.frequencyHz / 1_000_000).toFixed(6)} MHz` : ""}</small><code>{item.sourceId}</code></span></label>)}{filteredEvidence.length > 60 && <p className="muted-text">Showing 60 of {filteredEvidence.length}. Refine the search to narrow the list.</p>}{filteredEvidence.length === 0 && <p className="muted-text">No eligible evidence matches. Failed or synthetic records are excluded.</p>}</div><div className="picker-footer"><span>{selectedEvidence.length} selected · {filteredEvidence.length} eligible match{filteredEvidence.length === 1 ? "" : "es"}</span><button className="primary-button" onClick={() => { setShowEvidencePicker(false); void attach(); }} disabled={!selectedEvidence.length}>Attach selected</button></div></aside></div>}
+  </div>;
+}
+
 function Collection({
   discoveries,
   sampleObservations,
@@ -1475,6 +1604,10 @@ function Collection({
   onLoad,
   onSelect,
   onSelectSynthetic,
+  specimens,
+  investigations,
+  onOpenInvestigation,
+  onRefresh,
 }: {
   discoveries: Discovery[];
   sampleObservations: NormalizedObservation[];
@@ -1483,6 +1616,10 @@ function Collection({
   onLoad: () => void;
   onSelect: (discoveryId: string) => void;
   onSelectSynthetic: (observation: NormalizedObservation) => void;
+  specimens: CollectionSpecimen[];
+  investigations: Investigation[];
+  onOpenInvestigation: (investigationId: string) => void;
+  onRefresh: () => void;
 }) {
   return (
     <div className="page collection-page">
@@ -1497,6 +1634,7 @@ function Collection({
         </div>
       </div>
       {error && <div className="live-error" role="alert"><strong>Collection read failed.</strong><span>{error}</span></div>}
+      {specimens.length > 0 && <section className="collection-section"><div className="section-heading"><div><p className="eyebrow">CURATED SURVEY / LAB EVIDENCE</p><h2>Signal specimens <span className="heading-count">{specimens.length}</span></h2></div><span className="muted-text">human-selected · identity remains uncertain</span></div><div className="collection-grid">{specimens.map((specimen) => { const investigation = specimen.investigationId ? investigations.find((item) => item.investigationId === specimen.investigationId) : undefined; return <article className="discovery-card specimen-card" key={specimen.specimenId}><div className="specimen-card-topline"><span className="source-badge real-source-badge"><span className="source-dot" /> Authentic evidence</span><span className="specimen-status">{specimen.identityStatus}</span></div><h2>{specimen.name}</h2><p className="specimen-summary">{specimen.notes ?? "Human-curated specimen backed by authentic evidence."}</p><div className="specimen-facts"><span><strong>Identity</strong>{specimen.identityStatus}</span><span><strong>Classification</strong>{specimen.classification ?? "Not assigned"}</span><span><strong>Frequency</strong>{investigation?.frequencyHz ? `${(investigation.frequencyHz / 1_000_000).toFixed(3)} MHz` : "Unknown"}</span><span><strong>Evidence</strong>{specimen.evidenceCount} authentic reference{specimen.evidenceCount === 1 ? "" : "s"}</span></div>{investigation ? <button className="secondary-button specimen-investigation-link" onClick={() => onOpenInvestigation(investigation.investigationId)}>Open investigation: {investigation.title}</button> : <span className="muted-text">No investigation linked</span>}<code className="specimen-id">Specimen ID · {specimen.specimenId}</code></article>; })}</div></section>}
       {discoveries.length ? (
         <div className="collection-grid">
           {discoveries.map((item) => (
@@ -1522,14 +1660,14 @@ function Collection({
             </button>
           ))}
         </div>
-      ) : (
+       ) : specimens.length === 0 ? (
         <EmptyState
           title="The collection is waiting"
           text="No real discoveries have been curated yet. Open a saved Journal observation and name it yourself. Synthetic sample material is intentionally ineligible."
           action="Open Journal"
           onAction={() => onLoad()}
         />
-      )}
+       ) : <p className="collection-secondary-empty">No legacy rtl_433 discoveries have been curated. Research specimens remain available above.</p>}
       {sampleObservations.length > 0 && <section className="sample-gallery" aria-label="Synthetic sample gallery"><div className="section-heading"><div><p className="eyebrow">SYNTHETIC PREVIEW / IN MEMORY</p><h2>Sample Gallery <span className="heading-count">{sampleObservations.length}</span></h2></div><SourceBadge /></div><p className="sample-gallery-note">A read-only specimen preview from the loaded fixture. These records never enter the real Collection and cannot be promoted to saved discoveries.</p><div className="collection-grid">{sampleObservations.map((item) => <button className="discovery-card synthetic-card" key={item.line_number} onClick={() => onSelectSynthetic(item)}><div className="discovery-orbit"><span>FIXTURE LINE {String(item.line_number).padStart(2, "0")}</span><b>◌</b></div><SourceBadge /><div className="specimen-number">SYN-{String(item.line_number).padStart(3, "0")}</div><h2>{item.model ?? "Unlabeled fixture"}</h2><p>Sample-only specimen · no physical identity claim</p><div className="discovery-meta"><span>{Object.keys(item.raw).length} fixture fields</span><span>↗</span></div></button>)}</div></section>}
       {detail && <section className="journal-sheet discovery-detail" aria-label="Discovery details"><div className="journal-header"><div className="journal-symbol">✦</div><div><RealDiscoveryBadge /><h2>{detail.discovery.title}</h2><p>Stable discovery ID · <code>{detail.discovery.discoveryId}</code> · {detail.discovery.evidenceLabel.replaceAll("_", " ")}</p></div></div>{detail.discovery.note && <div className="journal-note"><span>✎</span><p>{detail.discovery.note}</p></div>}<div className="stats-row"><Stat label="Linked evidence" value={detail.observations.length} /><Stat label="Source" value="rtl_433 / real" /><Stat label="Identity" value="Not inferred" /><Stat label="Stored" value="SQLite" /></div><div className="live-observation-list">{detail.observations.map((observation) => <details className="live-observation" key={observation.observationId}><summary><strong>{observation.model ?? "Unlabeled decoder object"}</strong><span>saved raw evidence · {observation.sessionId}</span></summary><div className="live-observation-meta">Source: {observation.sourceKind} · receipt {new Date(observation.receiptTimestampMs).toLocaleString()} · configured {configuredFrequencyLabel(observation.configuredFrequencyHz)}</div><pre>{observation.rawJson}</pre></details>)}</div></section>}
     </div>

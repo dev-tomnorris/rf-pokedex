@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-const SCHEMA_VERSION: i32 = 12;
+const SCHEMA_VERSION: i32 = 13;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -108,6 +108,96 @@ pub struct Discovery {
 pub struct DiscoveryDetail {
     pub discovery: Discovery,
     pub observations: Vec<JournalObservation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Investigation {
+    pub investigation_id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub frequency_hz: Option<i64>,
+    pub range_start_hz: Option<i64>,
+    pub range_end_hz: Option<i64>,
+    pub identity_status: String,
+    pub archived: bool,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub entry_count: i64,
+    pub evidence_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchEntry {
+    pub entry_id: String,
+    pub investigation_id: String,
+    pub entry_type: String,
+    pub body: String,
+    pub hypothesis_status: Option<String>,
+    pub created_at_ms: i64,
+    pub edited_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceReference {
+    pub source_type: String,
+    pub source_id: String,
+    pub title: String,
+    pub recorded_at_ms: Option<i64>,
+    pub frequency_hz: Option<f64>,
+    pub range_start_hz: Option<i64>,
+    pub range_end_hz: Option<i64>,
+    pub summary: String,
+    pub quality: String,
+    pub available: bool,
+    pub journal_run_id: Option<String>,
+    pub survey_run_id: Option<String>,
+    pub session_outcome: Option<String>,
+    pub survey_passes: Option<usize>,
+    pub survey_completed_windows: Option<usize>,
+    pub survey_candidate_count: Option<usize>,
+    pub observed_pass_count: Option<usize>,
+    pub prominence_db: Option<f64>,
+    pub capture_datatype: Option<String>,
+    pub capture_sample_rate_hz: Option<f64>,
+    pub capture_duration_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldGuideCard {
+    pub rule_id: String,
+    pub title: String,
+    pub measured: String,
+    pub may_suggest: String,
+    pub unknown: String,
+    pub next_experiment: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvestigationDetail {
+    pub investigation: Investigation,
+    pub entries: Vec<ResearchEntry>,
+    pub evidence: Vec<EvidenceReference>,
+    pub field_guide_version: String,
+    pub field_guide: Vec<FieldGuideCard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionSpecimen {
+    pub specimen_id: String,
+    pub name: String,
+    pub identity_status: String,
+    pub notes: Option<String>,
+    pub classification: Option<String>,
+    pub investigation_id: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub evidence_count: i64,
 }
 
 impl JournalStore {
@@ -633,6 +723,175 @@ impl JournalStore {
         })
     }
 
+    pub fn list_investigations(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<Investigation>, String> {
+        self.with_connection(|connection| {
+            let sql = "SELECT investigation_id,title,description,frequency_hz,range_start_hz,range_end_hz,identity_status,archived,created_at_ms,updated_at_ms,(SELECT COUNT(*) FROM research_entries e WHERE e.investigation_id=i.investigation_id),(SELECT COUNT(*) FROM investigation_evidence e WHERE e.investigation_id=i.investigation_id) FROM investigations i WHERE (?1 OR archived = 0) ORDER BY updated_at_ms DESC";
+            let mut statement = connection.prepare(sql).map_err(db_error)?;
+            statement.query_map(params![include_archived as i64], investigation_from_row).map_err(db_error)?.map(|row| row.map_err(db_error)).collect()
+        })
+    }
+
+    pub fn get_investigation(
+        &self,
+        investigation_id: &str,
+    ) -> Result<Option<InvestigationDetail>, String> {
+        self.with_connection(|connection| {
+            let investigation = connection.query_row("SELECT investigation_id,title,description,frequency_hz,range_start_hz,range_end_hz,identity_status,archived,created_at_ms,updated_at_ms,(SELECT COUNT(*) FROM research_entries e WHERE e.investigation_id=investigations.investigation_id),(SELECT COUNT(*) FROM investigation_evidence e WHERE e.investigation_id=investigations.investigation_id) FROM investigations WHERE investigation_id=?1", params![investigation_id], investigation_from_row).optional().map_err(db_error)?;
+            let Some(investigation) = investigation else { return Ok(None); };
+            let mut entries = connection.prepare("SELECT entry_id,investigation_id,entry_type,body,hypothesis_status,created_at_ms,edited_at_ms FROM research_entries WHERE investigation_id=?1 ORDER BY created_at_ms").map_err(db_error)?;
+            let entries = entries.query_map(params![investigation_id], research_entry_from_row).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?;
+            let mut links = connection.prepare("SELECT source_type,source_id FROM investigation_evidence WHERE investigation_id=?1 ORDER BY linked_at_ms").map_err(db_error)?;
+            let ids = links.query_map(params![investigation_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?;
+            let evidence = ids.iter().map(|(source_type, source_id)| load_evidence(connection, source_type, source_id)).collect::<Result<Vec<_>, _>>()?;
+            let field_guide = build_field_guide(&evidence);
+            Ok(Some(InvestigationDetail { investigation, entries, evidence, field_guide, field_guide_version: "field-guide-2".into() }))
+        })
+    }
+
+    pub fn list_evidence(&self) -> Result<Vec<EvidenceReference>, String> {
+        self.with_connection(|connection| {
+            let mut output = Vec::new();
+            let mut sessions = connection.prepare("SELECT run_id,source_kind,created_at_ms,configured_frequency_hz,effective_plan_json,outcome FROM sessions ORDER BY created_at_ms DESC").map_err(db_error)?;
+            let session_rows = sessions.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?))).map_err(db_error)?;
+            for row in session_rows {
+                let (id, kind, created, frequency, plan_json, outcome) = row.map_err(db_error)?;
+                let plan: serde_json::Value = serde_json::from_str(&plan_json).unwrap_or_default();
+                let start = plan.get("startFrequencyHz").and_then(serde_json::Value::as_i64);
+                let end = plan.get("endFrequencyHz").and_then(serde_json::Value::as_i64);
+                let survey = kind == "rf_survey_live";
+                let completed_windows = if survey { Some(connection.query_row("SELECT COUNT(*) FROM survey_windows WHERE run_id=?1 AND status='completed'", params![id], |r| r.get::<_, i64>(0)).map_err(db_error)? as usize) } else { None };
+                let candidate_count = if survey { Some(connection.query_row("SELECT COUNT(*) FROM survey_candidates WHERE run_id=?1", params![id], |r| r.get::<_, i64>(0)).map_err(db_error)? as usize) } else { None };
+                output.push(EvidenceReference { source_type: "journal_session".into(), source_id: id.clone(), title: format!("{} session {id}", kind.replace('_', " ")), recorded_at_ms: Some(created), frequency_hz: Some(frequency as f64), range_start_hz: start, range_end_hz: end, summary: format!("Outcome: {}", outcome.clone().unwrap_or_else(|| "in progress".into())), quality: kind, available: true, journal_run_id: Some(id.clone()), survey_run_id: if survey { Some(id.clone()) } else { None }, session_outcome: outcome, survey_passes: plan.get("passes").and_then(serde_json::Value::as_u64).map(|v| v as usize), survey_completed_windows: completed_windows, survey_candidate_count: candidate_count, observed_pass_count: None, prominence_db: None, capture_datatype: None, capture_sample_rate_hz: None, capture_duration_seconds: None });
+            }
+            let mut captures = connection.prepare("SELECT capture_id,title,imported_at_ms,center_frequency_hz,integrity,source_kind,datatype,sample_rate_hz,duration_seconds FROM lab_captures WHERE source_kind != 'generated_synthetic_fixture' ORDER BY imported_at_ms DESC").map_err(db_error)?;
+            let capture_rows = captures.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<f64>>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?, row.get::<_, String>(6)?, row.get::<_, f64>(7)?, row.get::<_, f64>(8)?))).map_err(db_error)?;
+            for row in capture_rows { let (id,title,at,frequency,integrity,kind,datatype,sample_rate,duration)=row.map_err(db_error)?; output.push(EvidenceReference { source_type: "lab_capture".into(), source_id: id, title, recorded_at_ms: Some(at), frequency_hz: frequency, range_start_hz: None, range_end_hz: None, summary: format!("{kind}; {integrity}"), quality: integrity.clone(), available: integrity == "verified_at_import", journal_run_id: None, survey_run_id: None, session_outcome: None, survey_passes: None, survey_completed_windows: None, survey_candidate_count: None, observed_pass_count: None, prominence_db: None, capture_datatype: Some(datatype), capture_sample_rate_hz: Some(sample_rate), capture_duration_seconds: Some(duration) }); }
+            let mut observations = connection.prepare("SELECT observation_id,model,receipt_timestamp_ms,configured_frequency_hz,source_kind,session_id FROM observations ORDER BY receipt_timestamp_ms DESC").map_err(db_error)?;
+            let rows = observations.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?))).map_err(db_error)?;
+            for row in rows { let (id,model,at,frequency,kind,session_id)=row.map_err(db_error)?; output.push(EvidenceReference { source_type: "observation".into(), source_id: id, title: model.unwrap_or_else(|| "rtl_433 observation".into()), recorded_at_ms: Some(at), frequency_hz: frequency.map(|v| v as f64), range_start_hz: None, range_end_hz: None, summary: "Decoded JSON observation; protocol fields remain observations, not identity proof.".into(), quality: kind, available: true, journal_run_id: Some(session_id), survey_run_id: None, session_outcome: None, survey_passes: None, survey_completed_windows: None, survey_candidate_count: None, observed_pass_count: None, prominence_db: None, capture_datatype: None, capture_sample_rate_hz: None, capture_duration_seconds: None }); }
+            let mut candidates = connection.prepare("SELECT c.candidate_id,c.run_id,c.center_frequency_hz,c.region_start_hz,c.region_end_hz,s.created_at_ms,c.prominence_db,c.observed_passes_json,s.outcome FROM survey_candidates c JOIN sessions s ON s.run_id=c.run_id WHERE s.source_kind='rf_survey_live' ORDER BY s.created_at_ms DESC").map_err(db_error)?;
+            let rows = candidates.query_map([], |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?,row.get::<_, i64>(2)?,row.get::<_, i64>(3)?,row.get::<_, i64>(4)?,row.get::<_, i64>(5)?,row.get::<_, f64>(6)?,row.get::<_, String>(7)?,row.get::<_, Option<String>>(8)?))).map_err(db_error)?;
+            for row in rows { let (id,run_id,center,start,end,at,prominence,observed_passes_json,outcome)=row.map_err(db_error)?; let observed_pass_count = serde_json::from_str::<Vec<usize>>(&observed_passes_json).ok().map(|passes| passes.len()); output.push(EvidenceReference { source_type: "survey_candidate".into(), source_id: id, title: format!("Measured candidate near {:.6} MHz", center as f64 / 1_000_000.0), recorded_at_ms: Some(at), frequency_hz: Some(center as f64), range_start_hz: Some(start), range_end_hz: Some(end), summary: "Relative, uncalibrated spectral candidate from a bounded sequential survey.".into(), quality: "rf_survey_live".into(), available: true, journal_run_id: Some(run_id.clone()), survey_run_id: Some(run_id), session_outcome: outcome, survey_passes: None, survey_completed_windows: None, survey_candidate_count: Some(1), observed_pass_count, prominence_db: Some(prominence), capture_datatype: None, capture_sample_rate_hz: None, capture_duration_seconds: None }); }
+            Ok(output)
+        })
+    }
+
+    pub fn create_investigation(
+        &self,
+        request: &CreateInvestigationRequest,
+    ) -> Result<String, String> {
+        validate_investigation(request)?;
+        let id = format!("investigation-{}-{}", now_ms(), unique_suffix());
+        let now = now_ms();
+        self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            transaction.execute("INSERT INTO investigations (investigation_id,title,description,frequency_hz,range_start_hz,range_end_hz,identity_status,archived,created_at_ms,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?8)", params![id,request.title.trim(),request.description.as_deref().map(str::trim).filter(|v|!v.is_empty()),request.frequency_hz,request.range_start_hz,request.range_end_hz,request.identity_status,now]).map_err(db_error)?;
+            for evidence in &request.evidence { link_evidence(&transaction, &id, &evidence.source_type, &evidence.source_id)?; }
+            transaction.commit().map_err(db_error)?;
+            Ok(id)
+        })
+    }
+
+    pub fn update_investigation(
+        &self,
+        investigation_id: &str,
+        request: &UpdateInvestigationRequest,
+    ) -> Result<(), String> {
+        validate_investigation(&CreateInvestigationRequest {
+            title: request.title.clone(),
+            description: request.description.clone(),
+            frequency_hz: request.frequency_hz,
+            range_start_hz: request.range_start_hz,
+            range_end_hz: request.range_end_hz,
+            identity_status: request.identity_status.clone(),
+            evidence: Vec::new(),
+        })?;
+        self.with_connection(|connection| { let updated=connection.execute("UPDATE investigations SET title=?2,description=?3,frequency_hz=?4,range_start_hz=?5,range_end_hz=?6,identity_status=?7,updated_at_ms=?8 WHERE investigation_id=?1",params![investigation_id,request.title.trim(),request.description.as_deref().map(str::trim).filter(|v|!v.is_empty()),request.frequency_hz,request.range_start_hz,request.range_end_hz,request.identity_status,now_ms()]).map_err(db_error)?; if updated != 1 { return Err("investigation was not found".into()); } Ok(()) })
+    }
+
+    pub fn archive_investigation(
+        &self,
+        investigation_id: &str,
+        archived: bool,
+    ) -> Result<(), String> {
+        self.with_connection(|connection| { let updated=connection.execute("UPDATE investigations SET archived=?2,updated_at_ms=?3 WHERE investigation_id=?1",params![investigation_id,archived as i64,now_ms()]).map_err(db_error)?; if updated != 1 { return Err("investigation was not found".into()); } Ok(()) })
+    }
+
+    pub fn add_research_entry(
+        &self,
+        investigation_id: &str,
+        request: &CreateResearchEntryRequest,
+    ) -> Result<String, String> {
+        if request.body.trim().is_empty() || request.body.len() > 8000 {
+            return Err("research entry must be between 1 and 8000 characters".into());
+        }
+        if !matches!(
+            request.entry_type.as_str(),
+            "hypothesis" | "observation" | "question" | "conclusion" | "note"
+        ) {
+            return Err("unsupported research entry type".into());
+        }
+        if request.entry_type == "hypothesis"
+            && request.hypothesis_status.as_deref().is_some_and(|v| {
+                !matches!(
+                    v,
+                    "untested" | "supported" | "contradicted" | "inconclusive"
+                )
+            })
+        {
+            return Err("unsupported hypothesis status".into());
+        }
+        let id = format!("entry-{}-{}", now_ms(), unique_suffix());
+        let now = now_ms();
+        self.with_connection(|connection| { let exists:Option<String>=connection.query_row("SELECT investigation_id FROM investigations WHERE investigation_id=?1",params![investigation_id],|r|r.get(0)).optional().map_err(db_error)?; if exists.is_none(){return Err("investigation was not found".into());} connection.execute("INSERT INTO research_entries(entry_id,investigation_id,entry_type,body,hypothesis_status,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",params![id,investigation_id,request.entry_type,request.body.trim(),request.hypothesis_status,now]).map_err(db_error)?; connection.execute("UPDATE investigations SET updated_at_ms=?2 WHERE investigation_id=?1",params![investigation_id,now]).map_err(db_error)?; Ok(id) })
+    }
+
+    pub fn link_investigation_evidence(
+        &self,
+        investigation_id: &str,
+        evidence: &[EvidenceInput],
+    ) -> Result<(), String> {
+        self.with_connection(|connection| {
+            for item in evidence {
+                link_evidence(
+                    connection,
+                    investigation_id,
+                    &item.source_type,
+                    &item.source_id,
+                )?;
+            }
+            connection
+                .execute(
+                    "UPDATE investigations SET updated_at_ms=?2 WHERE investigation_id=?1",
+                    params![investigation_id, now_ms()],
+                )
+                .map_err(db_error)?;
+            Ok(())
+        })
+    }
+
+    pub fn list_specimens(&self) -> Result<Vec<CollectionSpecimen>, String> {
+        self.with_connection(|connection| { let mut s=connection.prepare("SELECT specimen_id,name,identity_status,notes,classification,investigation_id,created_at_ms,updated_at_ms,(SELECT COUNT(*) FROM specimen_evidence e WHERE e.specimen_id=s.specimen_id) FROM collection_specimens s ORDER BY updated_at_ms DESC").map_err(db_error)?; s.query_map([], specimen_from_row).map_err(db_error)?.map(|r|r.map_err(db_error)).collect() })
+    }
+
+    pub fn create_specimen(&self, request: &CreateSpecimenRequest) -> Result<String, String> {
+        if request.name.trim().is_empty() || request.name.len() > 160 {
+            return Err("specimen name must be between 1 and 160 characters".into());
+        }
+        if !matches!(
+            request.identity_status.as_str(),
+            "unidentified" | "tentative"
+        ) {
+            return Err("specimen identity must be unidentified or tentative".into());
+        }
+        let id = format!("specimen-{}-{}", now_ms(), unique_suffix());
+        let now = now_ms();
+        self.with_connection(|connection| { let tx=connection.unchecked_transaction().map_err(db_error)?; if request.evidence.is_empty(){return Err("a specimen needs authentic supporting evidence".into());} tx.execute("INSERT INTO collection_specimens(specimen_id,name,identity_status,notes,classification,investigation_id,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",params![id,request.name.trim(),request.identity_status,request.notes.as_deref().map(str::trim),request.classification.as_deref().map(str::trim),request.investigation_id,now]).map_err(db_error)?; for item in &request.evidence { link_specimen_evidence(&tx,&id,item)?; } tx.commit().map_err(db_error)?; Ok(id) })
+    }
+
     fn attach_diagnostics(
         &self,
         connection: &Connection,
@@ -652,6 +911,252 @@ impl JournalStore {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(session)
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceInput {
+    pub source_type: String,
+    pub source_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateInvestigationRequest {
+    pub title: String,
+    pub description: Option<String>,
+    pub frequency_hz: Option<i64>,
+    pub range_start_hz: Option<i64>,
+    pub range_end_hz: Option<i64>,
+    pub identity_status: String,
+    #[serde(default)]
+    pub evidence: Vec<EvidenceInput>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInvestigationRequest {
+    pub title: String,
+    pub description: Option<String>,
+    pub frequency_hz: Option<i64>,
+    pub range_start_hz: Option<i64>,
+    pub range_end_hz: Option<i64>,
+    pub identity_status: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateResearchEntryRequest {
+    pub entry_type: String,
+    pub body: String,
+    pub hypothesis_status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSpecimenRequest {
+    pub name: String,
+    pub identity_status: String,
+    pub notes: Option<String>,
+    pub classification: Option<String>,
+    pub investigation_id: Option<String>,
+    pub evidence: Vec<EvidenceInput>,
+}
+
+fn validate_investigation(request: &CreateInvestigationRequest) -> Result<(), String> {
+    if request.title.trim().is_empty() || request.title.len() > 160 {
+        return Err("investigation title must be between 1 and 160 characters".into());
+    }
+    if request.description.as_ref().is_some_and(|v| v.len() > 8000) {
+        return Err("investigation description must be at most 8000 characters".into());
+    }
+    if !matches!(
+        request.identity_status.as_str(),
+        "unknown" | "tentative" | "identified"
+    ) {
+        return Err("unsupported investigation identity status".into());
+    }
+    if let (Some(start), Some(end)) = (request.range_start_hz, request.range_end_hz) {
+        if start < 0 || end < start {
+            return Err("frequency range is invalid".into());
+        }
+    }
+    Ok(())
+}
+
+fn link_evidence(
+    connection: &Connection,
+    investigation_id: &str,
+    source_type: &str,
+    source_id: &str,
+) -> Result<(), String> {
+    let valid = match source_type {
+        "journal_session" => connection.query_row("SELECT COUNT(*) FROM sessions WHERE run_id=?1",params![source_id],|r|r.get::<_,i64>(0)).map_err(db_error)? == 1,
+        "observation" => connection.query_row("SELECT COUNT(*) FROM observations WHERE observation_id=?1 AND source_kind='rtl_433_live'",params![source_id],|r|r.get::<_,i64>(0)).map_err(db_error)? == 1,
+        "lab_capture" => connection.query_row("SELECT COUNT(*) FROM lab_captures WHERE capture_id=?1 AND source_kind!='generated_synthetic_fixture' AND integrity='verified_at_import'",params![source_id],|r|r.get::<_,i64>(0)).map_err(db_error)? == 1,
+        "survey_candidate" => connection.query_row("SELECT COUNT(*) FROM survey_candidates c JOIN sessions s ON s.run_id=c.run_id WHERE c.candidate_id=?1 AND s.source_kind='rf_survey_live'",params![source_id],|r|r.get::<_,i64>(0)).map_err(db_error)? == 1,
+        _ => false,
+    };
+    if !valid {
+        return Err(format!(
+            "authentic evidence {source_type}:{source_id} was not found or is not eligible"
+        ));
+    }
+    connection.execute("INSERT OR IGNORE INTO investigation_evidence(investigation_id,source_type,source_id,linked_at_ms) VALUES(?1,?2,?3,?4)",params![investigation_id,source_type,source_id,now_ms()]).map_err(db_error)?;
+    Ok(())
+}
+
+fn link_specimen_evidence(
+    transaction: &Transaction<'_>,
+    specimen_id: &str,
+    item: &EvidenceInput,
+) -> Result<(), String> {
+    let valid = match item.source_type.as_str() {
+        "journal_session" => transaction.query_row("SELECT COUNT(*) FROM sessions WHERE run_id=?1",params![item.source_id],|r|r.get::<_,i64>(0)).map_err(db_error)? == 1,
+        "lab_capture" => transaction.query_row("SELECT COUNT(*) FROM lab_captures WHERE capture_id=?1 AND source_kind!='generated_synthetic_fixture' AND integrity='verified_at_import'",params![item.source_id],|r|r.get::<_,i64>(0)).map_err(db_error)? == 1,
+        "survey_candidate" => transaction.query_row("SELECT COUNT(*) FROM survey_candidates c JOIN sessions s ON s.run_id=c.run_id WHERE c.candidate_id=?1 AND s.source_kind='rf_survey_live'",params![item.source_id],|r|r.get::<_,i64>(0)).map_err(db_error)? == 1,
+        "observation" => transaction.query_row("SELECT COUNT(*) FROM observations WHERE observation_id=?1 AND source_kind='rtl_433_live'",params![item.source_id],|r|r.get::<_,i64>(0)).map_err(db_error)? == 1,
+        _ => false,
+    };
+    if !valid {
+        return Err(format!(
+            "authentic evidence {}:{} is not eligible for Collection",
+            item.source_type, item.source_id
+        ));
+    }
+    transaction.execute("INSERT OR IGNORE INTO specimen_evidence(specimen_id,source_type,source_id) VALUES(?1,?2,?3)",params![specimen_id,item.source_type,item.source_id]).map_err(db_error)?;
+    Ok(())
+}
+
+fn load_evidence(
+    connection: &Connection,
+    source_type: &str,
+    source_id: &str,
+) -> Result<EvidenceReference, String> {
+    let result = match source_type {
+        "journal_session" => connection.query_row("SELECT source_kind,created_at_ms,configured_frequency_hz,effective_plan_json,outcome FROM sessions WHERE run_id=?1",params![source_id],|r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?))).optional().map_err(db_error)?.map(|(kind,at,freq,plan,outcome)| { let value:serde_json::Value=serde_json::from_str(&plan).unwrap_or_default(); let survey = kind == "rf_survey_live"; let completed_windows = if survey { connection.query_row("SELECT COUNT(*) FROM survey_windows WHERE run_id=?1 AND status='completed'", params![source_id], |r| r.get::<_, i64>(0)).ok().map(|v| v as usize) } else { None }; let candidate_count = if survey { connection.query_row("SELECT COUNT(*) FROM survey_candidates WHERE run_id=?1", params![source_id], |r| r.get::<_, i64>(0)).ok().map(|v| v as usize) } else { None }; EvidenceReference { source_type:source_type.into(),source_id:source_id.into(),title:format!("{} session {source_id}",kind.replace('_'," ")),recorded_at_ms:Some(at),frequency_hz:Some(freq as f64),range_start_hz:value.get("startFrequencyHz").and_then(serde_json::Value::as_i64),range_end_hz:value.get("endFrequencyHz").and_then(serde_json::Value::as_i64),summary:format!("Outcome: {}",outcome.clone().unwrap_or_else(||"in progress".into())),quality:kind,available:true,journal_run_id:Some(source_id.into()),survey_run_id:if survey { Some(source_id.into()) } else { None },session_outcome:outcome,survey_passes:value.get("passes").and_then(serde_json::Value::as_u64).map(|v|v as usize),survey_completed_windows:completed_windows,survey_candidate_count:candidate_count,observed_pass_count:None,prominence_db:None,capture_datatype:None,capture_sample_rate_hz:None,capture_duration_seconds:None} }),
+        "lab_capture" => connection.query_row("SELECT title,imported_at_ms,center_frequency_hz,integrity,source_kind,datatype,sample_rate_hz,duration_seconds FROM lab_captures WHERE capture_id=?1",params![source_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,Option<f64>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,f64>(6)?,r.get::<_,f64>(7)?))).optional().map_err(db_error)?.map(|(title,at,freq,integrity,kind,datatype,sample_rate,duration)|EvidenceReference{source_type:source_type.into(),source_id:source_id.into(),title,recorded_at_ms:Some(at),frequency_hz:freq,range_start_hz:None,range_end_hz:None,summary:format!("{kind}; {integrity}"),quality:integrity.clone(),available:kind!="generated_synthetic_fixture"&&integrity=="verified_at_import",journal_run_id:None,survey_run_id:None,session_outcome:None,survey_passes:None,survey_completed_windows:None,survey_candidate_count:None,observed_pass_count:None,prominence_db:None,capture_datatype:Some(datatype),capture_sample_rate_hz:Some(sample_rate),capture_duration_seconds:Some(duration)}),
+        "observation" => connection.query_row("SELECT model,receipt_timestamp_ms,configured_frequency_hz,source_kind,session_id FROM observations WHERE observation_id=?1",params![source_id],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,i64>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional().map_err(db_error)?.map(|(model,at,freq,kind,session_id)|EvidenceReference{source_type:source_type.into(),source_id:source_id.into(),title:model.unwrap_or_else(||"rtl_433 observation".into()),recorded_at_ms:Some(at),frequency_hz:freq.map(|v|v as f64),range_start_hz:None,range_end_hz:None,summary:"Decoded JSON observation; protocol fields are not identity proof.".into(),quality:kind,available:true,journal_run_id:Some(session_id),survey_run_id:None,session_outcome:None,survey_passes:None,survey_completed_windows:None,survey_candidate_count:None,observed_pass_count:None,prominence_db:None,capture_datatype:None,capture_sample_rate_hz:None,capture_duration_seconds:None}),
+        "survey_candidate" => connection.query_row("SELECT c.run_id,c.center_frequency_hz,c.region_start_hz,c.region_end_hz,s.created_at_ms,c.prominence_db,c.observed_passes_json,s.outcome FROM survey_candidates c JOIN sessions s ON s.run_id=c.run_id WHERE c.candidate_id=?1",params![source_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,f64>(5)?,r.get::<_,String>(6)?,r.get::<_,Option<String>>(7)?))).optional().map_err(db_error)?.map(|(run_id,center,start,end,at,prominence,observed_passes_json,outcome)|EvidenceReference{source_type:source_type.into(),source_id:source_id.into(),title:format!("Measured candidate near {:.6} MHz",center as f64/1_000_000.0),recorded_at_ms:Some(at),frequency_hz:Some(center as f64),range_start_hz:Some(start),range_end_hz:Some(end),summary:format!("Relative prominence {prominence:.1} dB; uncalibrated survey evidence."),quality:"rf_survey_live".into(),available:true,journal_run_id:Some(run_id.clone()),survey_run_id:Some(run_id),session_outcome:outcome,survey_passes:None,survey_completed_windows:None,survey_candidate_count:Some(1),observed_pass_count:serde_json::from_str::<Vec<usize>>(&observed_passes_json).ok().map(|passes|passes.len()),prominence_db:Some(prominence),capture_datatype:None,capture_sample_rate_hz:None,capture_duration_seconds:None}),
+        _ => None,
+    };
+    Ok(result.unwrap_or(EvidenceReference {
+        source_type: source_type.into(),
+        source_id: source_id.into(),
+        title: "Unavailable evidence".into(),
+        recorded_at_ms: None,
+        frequency_hz: None,
+        range_start_hz: None,
+        range_end_hz: None,
+        summary: "The original record is unavailable; no replacement was created.".into(),
+        quality: "unavailable".into(),
+        available: false,
+        journal_run_id: None,
+        survey_run_id: None,
+        session_outcome: None,
+        survey_passes: None,
+        survey_completed_windows: None,
+        survey_candidate_count: None,
+        observed_pass_count: None,
+        prominence_db: None,
+        capture_datatype: None,
+        capture_sample_rate_hz: None,
+        capture_duration_seconds: None,
+    }))
+}
+
+fn build_field_guide(evidence: &[EvidenceReference]) -> Vec<FieldGuideCard> {
+    let mut cards = Vec::new();
+    let candidates: Vec<&EvidenceReference> = evidence
+        .iter()
+        .filter(|item| item.source_type == "survey_candidate" && item.available)
+        .collect();
+    if !candidates.is_empty() {
+        let prominence = candidates
+            .iter()
+            .filter_map(|item| item.prominence_db)
+            .map(|value| format!("{value:.1} dB"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        cards.push(FieldGuideCard { rule_id:"energy-relative".into(), title:"Relative prominence is a comparison, not power".into(), measured:if prominence.is_empty() { "A linked survey candidate is stored, but its prominence metadata is unavailable.".into() } else { format!("Linked survey candidate prominence is {prominence}; the value is relative to the detector's local comparison, not calibrated power.") }, may_suggest:"A measured candidate can deserve a closer look or a deliberate capture.".into(), unknown:"It does not provide calibrated dBm, SNR, modulation, station or transmitter identity.".into(), next_experiment:"Repeat the same bounded range and compare the measured windows, then capture the candidate deliberately.".into() });
+        if let Some(pass_count) = candidates
+            .iter()
+            .filter_map(|item| item.observed_pass_count)
+            .max()
+            .filter(|count| *count > 1)
+        {
+            cards.push(FieldGuideCard { rule_id:"survey-repetition".into(), title:"Repeated survey passes show recurrence only within coverage".into(), measured:format!("The linked candidate was observed in {pass_count} survey passes."), may_suggest:"Appearance in multiple passes can make the activity worth investigating again.".into(), unknown:"Missed dwell intervals, gaps and intermittent activity prevent absence or transmitter claims.".into(), next_experiment:"Repeat with the same range and document the number of completed passes and gaps.".into() });
+        }
+        cards.push(FieldGuideCard { rule_id:"tuner-artifacts".into(), title:"Center and edge artifacts need skepticism".into(), measured:"The linked activity has a recorded frequency region from a bounded survey window.".into(), may_suggest:"A broad feature near a window center or edge may be receiver behavior or local interference.".into(), unknown:"The survey alone cannot separate an artifact from RF energy in every case.".into(), next_experiment:"Retune with overlapping windows and check whether the feature moves with the tuner.".into() });
+    }
+    for capture in evidence
+        .iter()
+        .filter(|item| item.source_type == "lab_capture" && item.available)
+    {
+        let measured = match (capture.capture_datatype.as_deref(), capture.capture_sample_rate_hz, capture.capture_duration_seconds) {
+            (Some(datatype), Some(rate), Some(duration)) => format!("The verified capture stores {datatype} samples at {rate:.0} samples/s for {duration:.3} s."),
+            _ => "The verified capture is linked, but format, rate, or duration metadata is unavailable.".into(),
+        };
+        cards.push(FieldGuideCard { rule_id:"capture-quality".into(), title:"A capture preserves samples, not an interpretation".into(), measured, may_suggest:"A repeatable spectrum feature can guide a narrower replay or future demodulation test.".into(), unknown:"Without a selected analysis, clipping, saturation and protocol meaning remain unknown.".into(), next_experiment:"Inspect the same capture at another time window and record any quality warning before forming a hypothesis.".into() });
+    }
+    if let Some(observation) = evidence
+        .iter()
+        .find(|item| item.source_type == "observation" && item.available)
+    {
+        cards.push(FieldGuideCard { rule_id:"decode-boundary".into(), title:"Decoded protocol data is different from observed RF energy".into(), measured:format!("A saved decoder observation is linked as {} at {}.", observation.title, observation.recorded_at_ms.map(|value| value.to_string()).unwrap_or_else(|| "an unknown time".into())), may_suggest:"A decoder-compatible message was emitted for that session.".into(), unknown:"It does not prove a unique physical device, location or that nearby spectral activity is the same source.".into(), next_experiment:"Compare another real observation and keep the protocol/model as a user hypothesis, not a confirmed identity.".into() });
+    }
+    if evidence.iter().any(|item| {
+        item.source_type == "journal_session"
+            && item.quality == "rf_survey_live"
+            && item.available
+            && item.session_outcome.as_deref() == Some("completed")
+            && item.survey_completed_windows.unwrap_or(0) > 0
+            && item.survey_candidate_count == Some(0)
+    }) {
+        cards.push(FieldGuideCard { rule_id:"empty-survey".into(), title:"An empty short survey is a bounded result".into(), measured:"The completed survey stored zero eligible candidates across its completed sampled windows.".into(), may_suggest:"The activity was below this detector's relative threshold or outside the observed windows.".into(), unknown:"It does not establish that no transmission occurred in the requested range.".into(), next_experiment:"Repeat at another time, increase deliberate coverage within limits, or choose a focused capture.".into() });
+    }
+    cards
+}
+
+fn investigation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Investigation> {
+    Ok(Investigation {
+        investigation_id: row.get(0)?,
+        title: row.get(1)?,
+        description: row.get(2)?,
+        frequency_hz: row.get(3)?,
+        range_start_hz: row.get(4)?,
+        range_end_hz: row.get(5)?,
+        identity_status: row.get(6)?,
+        archived: row.get::<_, i64>(7)? != 0,
+        created_at_ms: row.get(8)?,
+        updated_at_ms: row.get(9)?,
+        entry_count: row.get(10)?,
+        evidence_count: row.get(11)?,
+    })
+}
+fn research_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResearchEntry> {
+    Ok(ResearchEntry {
+        entry_id: row.get(0)?,
+        investigation_id: row.get(1)?,
+        entry_type: row.get(2)?,
+        body: row.get(3)?,
+        hypothesis_status: row.get(4)?,
+        created_at_ms: row.get(5)?,
+        edited_at_ms: row.get(6)?,
+    })
+}
+fn specimen_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CollectionSpecimen> {
+    Ok(CollectionSpecimen {
+        specimen_id: row.get(0)?,
+        name: row.get(1)?,
+        identity_status: row.get(2)?,
+        notes: row.get(3)?,
+        classification: row.get(4)?,
+        investigation_id: row.get(5)?,
+        created_at_ms: row.get(6)?,
+        updated_at_ms: row.get(7)?,
+        evidence_count: row.get(8)?,
+    })
 }
 
 #[tauri::command]
@@ -754,6 +1259,119 @@ pub async fn link_discovery_observations(
     })
     .await
     .map_err(|error| format!("journal write worker failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn list_investigations(
+    state: State<'_, JournalStore>,
+    include_archived: Option<bool>,
+) -> Result<Vec<Investigation>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.list_investigations(include_archived.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("research read worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn get_investigation(
+    state: State<'_, JournalStore>,
+    investigation_id: String,
+) -> Result<Option<InvestigationDetail>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.get_investigation(&investigation_id))
+        .await
+        .map_err(|e| format!("research read worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn list_investigation_evidence(
+    state: State<'_, JournalStore>,
+) -> Result<Vec<EvidenceReference>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.list_evidence())
+        .await
+        .map_err(|e| format!("research read worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn create_investigation(
+    state: State<'_, JournalStore>,
+    request: CreateInvestigationRequest,
+) -> Result<String, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.create_investigation(&request))
+        .await
+        .map_err(|e| format!("research write worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn update_investigation(
+    state: State<'_, JournalStore>,
+    investigation_id: String,
+    request: UpdateInvestigationRequest,
+) -> Result<(), String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.update_investigation(&investigation_id, &request)
+    })
+    .await
+    .map_err(|e| format!("research write worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn archive_investigation(
+    state: State<'_, JournalStore>,
+    investigation_id: String,
+    archived: bool,
+) -> Result<(), String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.archive_investigation(&investigation_id, archived)
+    })
+    .await
+    .map_err(|e| format!("research write worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn add_research_entry(
+    state: State<'_, JournalStore>,
+    investigation_id: String,
+    request: CreateResearchEntryRequest,
+) -> Result<String, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.add_research_entry(&investigation_id, &request)
+    })
+    .await
+    .map_err(|e| format!("research write worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn link_investigation_evidence(
+    state: State<'_, JournalStore>,
+    investigation_id: String,
+    evidence: Vec<EvidenceInput>,
+) -> Result<(), String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.link_investigation_evidence(&investigation_id, &evidence)
+    })
+    .await
+    .map_err(|e| format!("research write worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn list_collection_specimens(
+    state: State<'_, JournalStore>,
+) -> Result<Vec<CollectionSpecimen>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.list_specimens())
+        .await
+        .map_err(|e| format!("collection read worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn create_collection_specimen(
+    state: State<'_, JournalStore>,
+    request: CreateSpecimenRequest,
+) -> Result<String, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.create_specimen(&request))
+        .await
+        .map_err(|e| format!("collection write worker failed: {e}"))?
 }
 
 fn migrate(connection: &Connection) -> Result<(), String> {
@@ -1216,6 +1834,12 @@ fn migrate(connection: &Connection) -> Result<(), String> {
         transaction
             .execute_batch("PRAGMA user_version = 12;")
             .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    if version < 13 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        transaction.execute_batch("CREATE TABLE IF NOT EXISTS investigations (investigation_id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160), description TEXT, frequency_hz INTEGER, range_start_hz INTEGER, range_end_hz INTEGER, identity_status TEXT NOT NULL CHECK(identity_status IN ('unknown','tentative','identified')), archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)), created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS research_entries (entry_id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL REFERENCES investigations(investigation_id) ON DELETE CASCADE, entry_type TEXT NOT NULL CHECK(entry_type IN ('hypothesis','observation','question','conclusion','note')), body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 8000), hypothesis_status TEXT CHECK(hypothesis_status IS NULL OR hypothesis_status IN ('untested','supported','contradicted','inconclusive')), created_at_ms INTEGER NOT NULL, edited_at_ms INTEGER); CREATE TABLE IF NOT EXISTS investigation_evidence (investigation_id TEXT NOT NULL REFERENCES investigations(investigation_id) ON DELETE CASCADE, source_type TEXT NOT NULL CHECK(source_type IN ('journal_session','observation','lab_capture','survey_candidate')), source_id TEXT NOT NULL, linked_at_ms INTEGER NOT NULL, PRIMARY KEY(investigation_id,source_type,source_id)); CREATE TABLE IF NOT EXISTS collection_specimens (specimen_id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 160), identity_status TEXT NOT NULL CHECK(identity_status IN ('unidentified','tentative')), notes TEXT, classification TEXT, investigation_id TEXT REFERENCES investigations(investigation_id) ON DELETE SET NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS specimen_evidence (specimen_id TEXT NOT NULL REFERENCES collection_specimens(specimen_id) ON DELETE CASCADE, source_type TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY(specimen_id,source_type,source_id)); CREATE INDEX IF NOT EXISTS investigations_recent ON investigations(updated_at_ms DESC); CREATE INDEX IF NOT EXISTS research_entries_investigation ON research_entries(investigation_id,created_at_ms); CREATE INDEX IF NOT EXISTS investigation_evidence_source ON investigation_evidence(source_type,source_id); CREATE INDEX IF NOT EXISTS specimen_evidence_source ON specimen_evidence(source_type,source_id); PRAGMA user_version=13;").map_err(db_error)?;
+        verify_database_integrity_transaction(&transaction)?;
         transaction.commit().map_err(db_error)?;
     }
     verify_database_integrity(connection)?;
@@ -2762,5 +3386,254 @@ mod tests {
         let pass_column: i64 = connection.query_row("SELECT COUNT(*) FROM pragma_table_info('survey_windows') WHERE name = 'pass_index'", [], |row| row.get(0)).unwrap();
         assert_eq!(pass_column, 0);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn investigation_entries_and_guide_survive_reopen() {
+        let path = temp_path("investigation-reopen");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let id = store
+            .create_investigation(&CreateInvestigationRequest {
+                title: "Activity near 97.7 MHz".into(),
+                description: Some(
+                    "Understand the measured region without assuming a station.".into(),
+                ),
+                frequency_hz: Some(97_700_000),
+                range_start_hz: Some(97_000_000),
+                range_end_hz: Some(98_000_000),
+                identity_status: "unknown".into(),
+                evidence: Vec::new(),
+            })
+            .unwrap();
+        store
+            .add_research_entry(
+                &id,
+                &CreateResearchEntryRequest {
+                    entry_type: "hypothesis".into(),
+                    body: "Possible FM broadcast activity; untested.".into(),
+                    hypothesis_status: Some("untested".into()),
+                },
+            )
+            .unwrap();
+        let before = store.get_investigation(&id).unwrap().unwrap();
+        assert_eq!(before.field_guide_version, "field-guide-2");
+        assert_eq!(before.entries.len(), 1);
+        drop(store);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let after = reopened.get_investigation(&id).unwrap().unwrap();
+        assert_eq!(after.investigation.title, "Activity near 97.7 MHz");
+        assert_eq!(
+            after.entries[0].hypothesis_status.as_deref(),
+            Some("untested")
+        );
+        assert!(after.field_guide.is_empty());
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            13
+        );
+        assert!(
+            connection
+                .prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .query([])
+                .unwrap()
+                .next()
+                .unwrap()
+                .is_none()
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn synthetic_capture_cannot_be_investigation_or_specimen_evidence() {
+        let path = temp_path("investigation-synthetic-rejection");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute("INSERT INTO lab_captures (capture_id,interpretation_key,title,source_kind,source_name,data_sha256,data_bytes,datatype,sample_rate_hz,center_frequency_hz,sample_count,duration_seconds,notes,imported_at_ms,integrity,parameter_corrections) VALUES ('synthetic','synthetic','demo','generated_synthetic_fixture','fixture','sha',2,'cu8',1,NULL,1,1,'',1,'verified_at_import','[]')", []).unwrap();
+        drop(connection);
+        let investigation = store
+            .create_investigation(&CreateInvestigationRequest {
+                title: "No fake evidence".into(),
+                description: None,
+                frequency_hz: None,
+                range_start_hz: None,
+                range_end_hz: None,
+                identity_status: "unknown".into(),
+                evidence: Vec::new(),
+            })
+            .unwrap();
+        let error = store
+            .link_investigation_evidence(
+                &investigation,
+                &[EvidenceInput {
+                    source_type: "lab_capture".into(),
+                    source_id: "synthetic".into(),
+                }],
+            )
+            .unwrap_err();
+        assert!(error.contains("not found") || error.contains("eligible"));
+        let error = store
+            .create_specimen(&CreateSpecimenRequest {
+                name: "Should reject".into(),
+                identity_status: "unidentified".into(),
+                notes: None,
+                classification: None,
+                investigation_id: Some(investigation),
+                evidence: vec![EvidenceInput {
+                    source_type: "lab_capture".into(),
+                    source_id: "synthetic".into(),
+                }],
+            })
+            .unwrap_err();
+        assert!(error.contains("not eligible"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn research_specimen_preserves_name_identity_investigation_and_evidence_after_reopen() {
+        let path = temp_path("specimen-reopen");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let investigation_id = store
+            .create_investigation(&CreateInvestigationRequest {
+                title: "Activity near 97.7 MHz".into(),
+                description: None,
+                frequency_hz: Some(97_700_000),
+                range_start_hz: None,
+                range_end_hz: None,
+                identity_status: "unknown".into(),
+                evidence: Vec::new(),
+            })
+            .unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute("INSERT INTO lab_captures (capture_id,interpretation_key,title,source_kind,source_name,data_sha256,data_bytes,datatype,sample_rate_hz,center_frequency_hz,sample_count,duration_seconds,notes,imported_at_ms,integrity,parameter_corrections) VALUES ('real-capture','capture','97.7 capture','imported_real_user_declared','capture.cu8','sha',8,'cu8',1024000,97700000,4,0.000004,'',1,'verified_at_import','[]')", []).unwrap();
+        drop(connection);
+        store
+            .create_specimen(&CreateSpecimenRequest {
+                name: "Evening band activity".into(),
+                identity_status: "tentative".into(),
+                notes: Some("Human note".into()),
+                classification: None,
+                investigation_id: Some(investigation_id.clone()),
+                evidence: vec![EvidenceInput {
+                    source_type: "lab_capture".into(),
+                    source_id: "real-capture".into(),
+                }],
+            })
+            .unwrap();
+        drop(store);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let specimens = reopened.list_specimens().unwrap();
+        assert_eq!(specimens.len(), 1);
+        assert_eq!(specimens[0].name, "Evening band activity");
+        assert_eq!(specimens[0].identity_status, "tentative");
+        assert_eq!(
+            specimens[0].investigation_id.as_deref(),
+            Some(investigation_id.as_str())
+        );
+        assert_eq!(specimens[0].evidence_count, 1);
+        let _ = fs::remove_file(path);
+    }
+
+    fn guide_evidence(source_type: &str) -> EvidenceReference {
+        EvidenceReference {
+            source_type: source_type.into(),
+            source_id: "evidence-1".into(),
+            title: "evidence".into(),
+            recorded_at_ms: Some(1),
+            frequency_hz: Some(97_700_000.0),
+            range_start_hz: None,
+            range_end_hz: None,
+            summary: "summary".into(),
+            quality: "quality".into(),
+            available: true,
+            journal_run_id: None,
+            survey_run_id: None,
+            session_outcome: None,
+            survey_passes: None,
+            survey_completed_windows: None,
+            survey_candidate_count: None,
+            observed_pass_count: None,
+            prominence_db: None,
+            capture_datatype: None,
+            capture_sample_rate_hz: None,
+            capture_duration_seconds: None,
+        }
+    }
+
+    #[test]
+    fn field_guide_empty_survey_requires_completed_windows_and_zero_candidates() {
+        let mut evidence = guide_evidence("journal_session");
+        evidence.quality = "rf_survey_live".into();
+        evidence.session_outcome = Some("completed".into());
+        evidence.survey_completed_windows = Some(3);
+        evidence.survey_candidate_count = Some(0);
+        assert!(
+            build_field_guide(&[evidence])
+                .iter()
+                .any(|card| card.rule_id == "empty-survey")
+        );
+
+        let mut incomplete = guide_evidence("journal_session");
+        incomplete.quality = "rf_survey_live".into();
+        incomplete.session_outcome = Some("failed".into());
+        incomplete.survey_completed_windows = Some(3);
+        incomplete.survey_candidate_count = Some(0);
+        assert!(
+            !build_field_guide(&[incomplete])
+                .iter()
+                .any(|card| card.rule_id == "empty-survey")
+        );
+    }
+
+    #[test]
+    fn field_guide_uses_observed_passes_and_withholds_missing_prominence() {
+        let mut candidate = guide_evidence("survey_candidate");
+        candidate.prominence_db = Some(8.0);
+        candidate.observed_pass_count = Some(3);
+        let cards = build_field_guide(&[candidate]);
+        assert!(
+            cards.iter().any(|card| card.rule_id == "survey-repetition"
+                && card.measured.contains("3 survey passes"))
+        );
+        assert!(
+            cards
+                .iter()
+                .any(|card| card.rule_id == "energy-relative" && card.measured.contains("8.0 dB"))
+        );
+
+        let mut incomplete = guide_evidence("survey_candidate");
+        incomplete.prominence_db = None;
+        let cards = build_field_guide(&[incomplete]);
+        assert!(cards.iter().any(|card| card.rule_id == "energy-relative"
+            && card.measured.contains("metadata is unavailable")));
+        assert!(!cards.iter().any(|card| card.rule_id == "survey-repetition"));
+
+        let mut contradictory = guide_evidence("survey_candidate");
+        contradictory.prominence_db = Some(8.0);
+        contradictory.survey_passes = Some(3);
+        contradictory.observed_pass_count = Some(1);
+        assert!(
+            !build_field_guide(&[contradictory])
+                .iter()
+                .any(|card| card.rule_id == "survey-repetition")
+        );
+    }
+
+    #[test]
+    fn field_guide_does_not_turn_unavailable_empty_evidence_into_a_result() {
+        let mut empty = guide_evidence("journal_session");
+        empty.quality = "rf_survey_live".into();
+        empty.session_outcome = Some("completed".into());
+        empty.survey_completed_windows = Some(2);
+        empty.survey_candidate_count = Some(0);
+        empty.available = false;
+        let mut candidate = guide_evidence("survey_candidate");
+        candidate.prominence_db = Some(5.0);
+        let cards = build_field_guide(&[empty, candidate]);
+        assert!(!cards.iter().any(|card| card.rule_id == "empty-survey"));
+        assert!(cards.iter().any(|card| card.rule_id == "energy-relative"));
     }
 }

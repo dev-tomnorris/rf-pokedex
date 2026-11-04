@@ -4,7 +4,7 @@
 
 > **Product principle:** Guided discovery without sacrificing technical control. Choose a goal, scan/tune/receive with an appropriate engine, inspect the evidence, investigate unknowns, curate genuine discoveries, and decide what to explore next.
 
-**Current status (2026-11-02):** P0 desktop foundation, P1 receiver discovery, supervised `rtl_433` sessions, durable SQLite Journal, evidence-backed curated Collection, Task 006 NOAA Weather Radio, Task 007 Laboratory, Task 007B native I/Q capture, and the bounded Task 007C Explore Discovery implementation are present. Task 007B and Task 007C were hardware-accepted on a Nooelec SMArt XTR v5. Task 007C remains a relative, bounded survey: no calibrated power, transmitter, station, modulation, protocol or signal identity is claimed by measurements, fixtures or process liveness. A real sensor decode and satellite imagery capture have **not** yet been demonstrated.
+**Current status (2026-11-04):** P0 desktop foundation, P1 receiver discovery, supervised `rtl_433` sessions, durable SQLite Journal, evidence-backed curated Collection, Task 006 NOAA Weather Radio, Task 007 Laboratory, Task 007B native I/Q capture, bounded Task 007C Explore Discovery, and **accepted Task 007D-A Research Investigations and Collection** are present. Task 007B and Task 007C were hardware-accepted on a Nooelec SMArt XTR v5. Task 007C remains a relative, bounded survey: no calibrated power, transmitter, station, modulation, protocol or signal identity is claimed by measurements, fixtures or process liveness. Task 007D-A adds SQLite v13 investigations, authentic evidence links, timestamped human research entries, field-guide-2 and evidence-backed unidentified/tentative specimens; it does not identify signals automatically. A real sensor decode and satellite imagery capture have **not** yet been demonstrated.
 
 ## What are we building?
 
@@ -15,7 +15,7 @@ RF Pokédex is **not** intended to replace the sophisticated live-radio controls
 - **Guided Explore:** choose Wireless Sensors, Weather Radio, Satellites, Unknown Signals, or other modes. The application proposes sensible settings and shows why. Planned modes are labeled as such.
 - **Manual Explore:** inspect/override supported frequency, receiver, gain, sample rate, duration, mode and coverage. Advanced control should never be hidden behind a simplified-only interface.
 - **Journal:** permanent records of actual sessions, including useful zero-decode attempts, equipment, settings, outcomes and diagnostics.
-- **Collection:** user-curated discoveries backed by saved real decoder observations. No model-name-based claims of unique physical identity.
+- **Collection:** user-curated legacy rtl_433 discoveries and research specimens backed by saved authentic evidence. Existing specimens link back to their investigation; no model-name-based or evidence-link-based claims of unique physical identity.
 - **Spectrum Laboratory:** reproducible offline I/Q analysis, FFT/waterfall, signal measurements, replay, and durable capture references; feature extraction, ML experiments and selective live spectrum remain future work.
 - **Orbital (planned):** import SatDump products, execute verified offline pipelines, then supervise live satellite reception when equipment and passes permit.
 - **AI Field Guide (planned):** optional, locally grounded explanations of evidence and failures; not an LLM demodulator.
@@ -57,7 +57,7 @@ The reference development environment has used Node.js 26.12.1, npm 11.20.0, Rus
 - **Local storage:** Rust-managed SQLite database in Tauri app-local data. Completed, manually stopped, failed and interrupted real sessions can be distinguished. Real observations are retained with raw evidence and can be curated by the user.
 - **Synthetic demo:** offline fixture parsing with validation issues, sample expedition and read-only Sample Gallery. Synthetic data never enters the real Collection.
 - **Bounded discovery:** Explore Discovery surveys small sequential ranges with genuine native I/Q, relative FFT energy candidates, explicit windows/gaps and durable `rf_survey_live` evidence. It does not continuously watch untuned frequencies, identify stations/devices/protocols, or add peaks to Collection. Guided presets and capture handoff remain under human review for Task 007C.
-- **Not yet implemented:** FM broadcast audio; SatDump orchestration/import; radiosondes; ML; local LLM; cloud accounts; Research Notebook. The offline Laboratory accepts its documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio remains a single-channel bounded listener.
+- **Not yet implemented:** FM broadcast audio; SatDump orchestration/import; radiosondes; ML; local LLM; 007D-B guided research enhancements; cloud accounts. The offline Laboratory accepts its documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio remains a single-channel bounded listener. The accepted 007D-A notebook and deterministic field-guide-2 do not make automatic signal identification or classification claims. Richer specimen presentation remains future work; optional local LLM assistance is proposed for 007D-C only.
 
 ### Safety and honest evidence
 

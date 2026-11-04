@@ -1,6 +1,6 @@
 # RF Pokédex — User Guide and Intended Experience
 
-**Version:** Product UX baseline, 2026-10-31; NOAA-first near-term roadmap revision. This guide describes **both the currently working P1 application** and the **approved future workflow**, clearly labeled.
+**Version:** Product UX baseline, 2026-11-04; NOAA-first roadmap and accepted 007D-A research revision. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
 
 ## What RF Pokédex is for
 
@@ -24,11 +24,13 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 **Journal:** review real saved expeditions—even manually stopped or zero-decoding attempts—with receiver and decoder metadata and diagnostics. Entries survive a restart. Zero decodes do not create a discovery.
 
-**Collection:** curate a specimen only from an actually saved, real decoder observation. The real Collection can be empty. Explicitly synthetic sample expedition data appear in a **separate read-only Sample Gallery**; they cannot be promoted into a real discovery.
+**Collection:** curate a legacy discovery from an actually saved real decoder observation, or curate an unidentified/tentative research specimen from authentic survey, I/Q or supported decoder evidence. Research specimens retain their human-authored name, uncertainty, evidence count and investigation link. Existing specimens are shown as already curated to prevent accidental duplicate promotion. Explicitly synthetic sample expedition data appear in a **separate read-only Sample Gallery**; they cannot be promoted into a real discovery.
 
 **Explore Discovery (Task 007C implementation):** choose the measured survey mode after selecting a uniquely identified receiver, enter a bounded range and dwell, and inspect sequential native I/Q windows. The UI reports actual windows, samples, gaps, relative candidates and detector limitations. Candidate regions are not stations, devices, modulation or protocol identities. Select a candidate to prefill the existing I/Q Capture frequency, then switch deliberately to capture and open the verified recording in Laboratory. The native survey and handoff path has been hardware-accepted on the silver Nooelec SMArt XTR v5; this does not establish calibrated power, transmitter identity, modulation, protocol or continuous coverage. A quiet band must remain an honest empty result.
 
-**Not yet available:** FM broadcast audio, SatDump orchestration, ML or AI guide, Research Notebook and automatic unidentified Collection specimens. The offline Laboratory now accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
+**Research Investigations (Task 007D-A):** create a notebook around authentic saved evidence, attach survey candidates/I/Q captures/supported decoder records, add timestamped observations, hypotheses, questions and conclusions, and read the deterministic `field-guide-2`. Measured statements use stored source metadata; suggestions and uncertainty are separate. Evidence cards navigate to their exact supported Journal or Laboratory source. The guide is not automatic signal identification, and human research entries are never rewritten by it.
+
+**Not yet available:** FM broadcast audio, SatDump orchestration, ML, optional local LLM assistance, and 007D-B guided research enhancements. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
 
 ## Example future expeditions
 

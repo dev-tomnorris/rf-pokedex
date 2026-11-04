@@ -20,8 +20,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 const invokeMock = vi.mocked(invoke);
 
-function setInputValue(input: HTMLInputElement | null, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+function setInputValue(input: HTMLInputElement | HTMLTextAreaElement | null, value: string) {
+  const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
   setter?.call(input, value);
   input?.dispatchEvent(new Event("input", { bubbles: true }));
 }
@@ -802,5 +803,207 @@ describe("durable journal", () => {
     await act(async () => { saveButton?.click(); await Promise.resolve(); });
     const createCall = invokeMock.mock.calls.find(([command]) => command === "create_discovery");
     expect(createCall?.[1]).toEqual({ request: expect.objectContaining({ observationIds: ["saved-run:1"] }) });
+  });
+});
+
+describe("research investigations workspace", () => {
+  const investigation = {
+    investigationId: "investigation-97",
+    title: "Activity near 97.7 MHz",
+    description: null,
+    frequencyHz: 97700000,
+    rangeStartHz: null,
+    rangeEndHz: null,
+    identityStatus: "unknown",
+    archived: false,
+    createdAtMs: 1,
+    updatedAtMs: 2,
+    entryCount: 0,
+    evidenceCount: 0,
+  };
+  const emptyDetail = { investigation, entries: [], evidence: [], fieldGuideVersion: "field-guide-1", fieldGuide: [{ ruleId: "empty", title: "Should not render without evidence", measured: "fabricated", maySuggest: "fabricated", unknown: "unknown", nextExperiment: "repeat" }] };
+
+  function renderResearch() {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+  }
+
+  it("orders the workflow navigation and creates an investigation from the visible form", async () => {
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([]);
+      if (command === "create_investigation") return Promise.resolve("investigation-new");
+      if (command === "get_investigation") return Promise.resolve(emptyDetail);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    const navLabels = [...container.querySelectorAll("nav[aria-label='Primary navigation'] button")].map((button) => button.textContent?.replace(/\d+$/, "").replace(/\s+/g, " ").trim());
+    expect(navLabels.slice(0, 5)).toEqual(["⌁Explore", "⌬Laboratory", "✎Investigations", "✦Collection", "▤Journal"]);
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("New investigation"))?.click(); await Promise.resolve(); });
+    expect(container.querySelector('[role="dialog"]')).toBeTruthy();
+    const title = container.querySelector<HTMLInputElement>('[role="dialog"] input');
+    act(() => setInputValue(title, "Activity near 433.92 MHz"));
+    await act(async () => { ([...container.querySelectorAll('[role="dialog"] button')].find((button) => button.textContent?.includes("Save investigation")) as HTMLButtonElement | undefined)?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command, args]) => command === "create_investigation" && (args as { request: { title: string } }).request.title === "Activity near 433.92 MHz")).toBe(true);
+  });
+
+  it("keeps the empty Field Guide honest and uses a searchable deduplicating evidence picker", async () => {
+    const candidate = { sourceType: "survey_candidate", sourceId: "candidate-97", title: "Measured candidate near 97.700000 MHz", recordedAtMs: 1000, frequencyHz: 97700000, rangeStartHz: 97700000, rangeEndHz: 97710000, summary: "Relative prominence 8.0 dB; uncalibrated survey evidence.", quality: "rf_survey_live", available: true };
+    const capture = { sourceType: "lab_capture", sourceId: "iq-97", title: "97.7 MHz evening capture", recordedAtMs: 2000, frequencyHz: 97700000, rangeStartHz: null, rangeEndHz: null, summary: "imported; verified_at_import", quality: "verified_at_import", available: true };
+    const synthetic = { sourceType: "lab_capture", sourceId: "synthetic-demo", title: "Synthetic demo", recordedAtMs: 3000, frequencyHz: 97700000, rangeStartHz: null, rangeEndHz: null, summary: "generated_synthetic_fixture", quality: "generated_synthetic_fixture", available: false };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([candidate, capture, synthetic]);
+      if (command === "get_investigation") return Promise.resolve(emptyDetail);
+      if (command === "link_investigation_evidence") return Promise.resolve(undefined);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { ([...container.querySelectorAll(".journal-session-card")].find((button) => button.textContent?.includes("Activity near 97.7")) as HTMLButtonElement | undefined)?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Attach authentic evidence to ground this guide.");
+    expect(container.textContent).not.toContain("Should not render without evidence");
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Attach evidence"))?.click(); await Promise.resolve(); });
+    const picker = container.querySelector('[role="dialog"]');
+    expect(picker?.textContent).toContain("97.7 MHz evening capture");
+    expect(picker?.textContent).not.toContain("Synthetic demo");
+    const search = picker?.querySelector<HTMLInputElement>('input[placeholder*="97.7"]');
+    act(() => setInputValue(search ?? null, "97.7"));
+    expect(picker?.textContent).toContain("Measured candidate near 97.700000 MHz");
+    const checkbox = picker?.querySelector<HTMLInputElement>('.picker-result input[type="checkbox"]');
+    await act(async () => { checkbox?.click(); checkbox?.click(); });
+    expect((picker?.querySelector('.picker-footer')?.textContent ?? "")).toContain("0 selected");
+    await act(async () => { checkbox?.click(); [...picker?.querySelectorAll("button") ?? []].find((button) => button.textContent?.includes("Attach selected"))?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command, args]) => command === "link_investigation_evidence" && (args as { evidence: unknown[] }).evidence.length === 1)).toBe(true);
+  });
+
+  it("renders chronological entries and only exposes curation after authentic evidence is linked", async () => {
+    const linked = { ...emptyDetail, evidence: [{ sourceType: "lab_capture", sourceId: "iq-real", title: "Verified capture", recordedAtMs: 10, frequencyHz: 433920000, rangeStartHz: null, rangeEndHz: null, summary: "imported; verified_at_import", quality: "verified_at_import", available: true }], fieldGuide: [{ ruleId: "real", title: "Capture preserves samples", measured: "real bytes", maySuggest: "inspect", unknown: "identity unknown", nextExperiment: "repeat" }] };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([]);
+      if (command === "get_investigation") return Promise.resolve(linked);
+      if (command === "add_research_entry") return Promise.resolve("entry-1");
+      if (command === "create_collection_specimen") return Promise.resolve("specimen-1");
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Review for Collection");
+    expect(container.textContent).toContain("Capture preserves samples");
+    const selects = container.querySelectorAll(".research-entry-form select");
+    act(() => { (selects[0] as HTMLSelectElement).value = "hypothesis"; selects[0].dispatchEvent(new Event("change", { bubbles: true })); });
+    const textarea = container.querySelector<HTMLTextAreaElement>(".research-entry-form textarea");
+    act(() => setInputValue(textarea, "Possible recurring activity"));
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Add timestamped entry"))?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command]) => command === "add_research_entry")).toBe(true);
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Review for Collection"))?.click(); await Promise.resolve(); });
+    const specimenInput = container.querySelector<HTMLInputElement>('.curation-section input');
+    act(() => setInputValue(specimenInput, "Evening band activity"));
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Save specimen"))?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command]) => command === "create_collection_specimen")).toBe(true);
+    expect(container.textContent).toContain("View in Collection");
+  });
+
+  it("renders research specimens as compact human-named cards and opens their investigation", async () => {
+    const specimen = { specimenId: "specimen-97", name: "Evening band activity", identityStatus: "unidentified", notes: "Curated from investigation Activity near 97.7 MHz.", classification: null, investigationId: "investigation-97", createdAtMs: 3, updatedAtMs: 4, evidenceCount: 4 };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([specimen]);
+      if (command === "list_discoveries") return Promise.resolve([]);
+      if (command === "get_investigation") return Promise.resolve({ ...emptyDetail, fieldGuideVersion: "field-guide-2", evidence: [{ sourceType: "survey_candidate", sourceId: "candidate-97", title: "Measured candidate", recordedAtMs: 10, frequencyHz: 97700000, rangeStartHz: 97700000, rangeEndHz: 97710000, summary: "Relative prominence 8.0 dB", quality: "rf_survey_live", available: true, prominenceDb: 8, observedPassCount: 3 }, { sourceType: "lab_capture", sourceId: "iq-97", title: "Verified I/Q capture", recordedAtMs: 11, frequencyHz: 97700000, rangeStartHz: null, rangeEndHz: null, summary: "cu8; verified_at_import", quality: "verified_at_import", available: true, captureDatatype: "cu8", captureSampleRateHz: 1024000, captureDurationSeconds: 1 }], fieldGuide: [{ ruleId: "energy-relative", title: "Relative prominence", measured: "8.0 dB", maySuggest: "closer look", unknown: "identity unknown", nextExperiment: "repeat" }] });
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Collection"))?.click(); await Promise.resolve(); });
+    expect(container.querySelector(".specimen-card h2")?.textContent).toBe("Evening band activity");
+    expect(container.textContent).toContain("unidentified");
+    expect(container.textContent).toContain("97.700 MHz");
+    expect(container.textContent).toContain("4 authentic references");
+    expect(container.textContent).toContain("Specimen ID · specimen-97");
+    expect(container.textContent).not.toContain("The collection is waiting");
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Open investigation"))?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("FIELD GUIDE · field-guide-2");
+    expect(container.textContent).toContain("Relative prominence");
+    expect(container.textContent).toContain("8.0 dB");
+    expect(container.textContent).toContain("Already in Collection as “Evening band activity”");
+    expect(container.textContent).toContain("View in Collection");
+  });
+
+  it("opens a survey candidate card in its originating Journal session by keyboard", async () => {
+    const surveyEvidence = { sourceType: "survey_candidate", sourceId: "candidate-97", title: "Measured candidate", recordedAtMs: 10, frequencyHz: 97700000, rangeStartHz: 97700000, rangeEndHz: 97710000, summary: "Relative prominence 8.0 dB", quality: "rf_survey_live", available: true, surveyRunId: "survey-run-97" };
+    const surveySession = { runId: "survey-run-97", sourceKind: "rf_survey_live", createdAtMs: 1, startedAtMs: 2, endedAtMs: 3, decoderName: "rtl_sdr", decoderVersion: null, configuredFrequencyHz: 97700000, surveyStartFrequencyHz: 97700000, surveyEndFrequencyHz: 97710000, maxDurationSeconds: 4, listeningDurationMs: 4000, receiverSnapshot: {}, outcome: "ended", exitCode: 0, observationCount: 0, diagnostics: [], surveyWindows: [], surveyCandidates: [] };
+    const linked = { ...emptyDetail, evidence: [surveyEvidence], fieldGuideVersion: "field-guide-2", fieldGuide: [] };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([]);
+      if (command === "get_investigation") return Promise.resolve(linked);
+      if (command === "list_journal_sessions") return Promise.resolve([]);
+      if (command === "get_journal_session") return Promise.resolve({ session: surveySession, observations: [], surveyWindows: [], surveyCandidates: [] });
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    const card = container.querySelector<HTMLElement>(".evidence-reference-card");
+    expect(card?.getAttribute("tabindex")).toBe("0");
+    await act(async () => { card?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command, args]) => command === "get_journal_session" && (args as { runId: string }).runId === "survey-run-97")).toBe(true);
+    expect(container.textContent).toContain("Discovery survey survey-run-97");
+  });
+
+  it("opens an I/Q evidence card in Laboratory using its exact capture ID", async () => {
+    const capture = { captureId: "iq-97", interpretationKey: "iq-97", title: "97.7 MHz capture", sourceKind: "imported_real_user_declared", sourceName: "capture.cu8", dataSha256: "sha", dataBytes: 8, datatype: "cu8", sampleRateHz: 1024000, centerFrequencyHz: 97700000, sampleCount: 4, durationSeconds: 0.000004, notes: "", importedAtMs: 1, integrity: "verified_at_import", parameterCorrections: [] };
+    const linked = { ...emptyDetail, evidence: [{ sourceType: "lab_capture", sourceId: "iq-97", title: capture.title, recordedAtMs: 10, frequencyHz: 97700000, rangeStartHz: null, rangeEndHz: null, summary: "verified", quality: "verified_at_import", available: true }], fieldGuideVersion: "field-guide-2", fieldGuide: [] };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([]);
+      if (command === "get_investigation") return Promise.resolve(linked);
+      if (command === "list_lab_captures") return Promise.resolve([capture]);
+      if (command === "analyze_lab_capture") return Promise.resolve(undefined);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLElement>(".evidence-reference-card")?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command, args]) => command === "analyze_lab_capture" && (args as { request: { captureId: string } }).request.captureId === "iq-97")).toBe(true);
+  });
+
+  it("keeps the legacy empty state only when both collection types are empty", async () => {
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_discoveries") return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Collection"))?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("The collection is waiting");
+  });
+
+  it("keeps mixed Collection content visible without replacing it with an empty state", async () => {
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([{ specimenId: "specimen-tentative", name: "Tentative band", identityStatus: "tentative", notes: null, classification: "User note only", investigationId: "investigation-97", createdAtMs: 1, updatedAtMs: 1, evidenceCount: 1 }]);
+      if (command === "list_discoveries") return Promise.resolve([{ discoveryId: "discovery-rtl", title: "Legacy decoder record", note: null, evidenceLabel: "candidate", createdAtMs: 1, updatedAtMs: 1, observationCount: 1 }]);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Collection"))?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Tentative band");
+    expect(container.textContent).toContain("tentative");
+    expect(container.textContent).toContain("Legacy decoder record");
+    expect(container.textContent).not.toContain("The collection is waiting");
   });
 });
