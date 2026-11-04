@@ -6,6 +6,7 @@ use crate::receiver_discovery::ReceiverDescriptor;
 use crate::spectrum_lab::LabCapture;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -178,12 +179,77 @@ pub struct FieldGuideCard {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ResearchSummaryCitation {
+    pub source_type: String,
+    pub source_id: String,
+    pub source_title: String,
+    pub available: bool,
+    pub field: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchSummaryValue {
+    pub field: String,
+    pub value: String,
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchSummaryItem {
+    pub item_id: String,
+    pub title: String,
+    pub statement: String,
+    pub citations: Vec<ResearchSummaryCitation>,
+    pub fields: Vec<String>,
+    pub values: Vec<ResearchSummaryValue>,
+    pub rule_id: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchSummaryConflict {
+    pub conflict_id: String,
+    pub field: String,
+    pub statement: String,
+    pub citations: Vec<ResearchSummaryCitation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchSummaryRecommendation {
+    pub recommendation_id: String,
+    pub title: String,
+    pub question: String,
+    pub statement: String,
+    pub destination: String,
+    pub citations: Vec<ResearchSummaryCitation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchSummary {
+    pub summary_version: String,
+    pub measured_facts: Vec<ResearchSummaryItem>,
+    pub interpretations: Vec<ResearchSummaryItem>,
+    pub unknowns: Vec<ResearchSummaryItem>,
+    pub conflicts: Vec<ResearchSummaryConflict>,
+    pub recommendations: Vec<ResearchSummaryRecommendation>,
+    pub available_evidence_count: usize,
+    pub unavailable_evidence_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InvestigationDetail {
     pub investigation: Investigation,
     pub entries: Vec<ResearchEntry>,
     pub evidence: Vec<EvidenceReference>,
     pub field_guide_version: String,
     pub field_guide: Vec<FieldGuideCard>,
+    pub research_summary: ResearchSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -747,7 +813,8 @@ impl JournalStore {
             let ids = links.query_map(params![investigation_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?;
             let evidence = ids.iter().map(|(source_type, source_id)| load_evidence(connection, source_type, source_id)).collect::<Result<Vec<_>, _>>()?;
             let field_guide = build_field_guide(&evidence);
-            Ok(Some(InvestigationDetail { investigation, entries, evidence, field_guide, field_guide_version: "field-guide-2".into() }))
+            let research_summary = build_research_summary(&evidence);
+            Ok(Some(InvestigationDetail { investigation, entries, evidence, field_guide, field_guide_version: "field-guide-2".into(), research_summary }))
         })
     }
 
@@ -1063,6 +1130,548 @@ fn load_evidence(
         capture_sample_rate_hz: None,
         capture_duration_seconds: None,
     }))
+}
+
+fn summary_citation(evidence: &EvidenceReference, field: Option<&str>) -> ResearchSummaryCitation {
+    ResearchSummaryCitation {
+        source_type: evidence.source_type.clone(),
+        source_id: evidence.source_id.clone(),
+        source_title: evidence.title.clone(),
+        available: evidence.available,
+        field: field.map(str::to_owned),
+    }
+}
+
+fn summary_item(
+    item_id: &str,
+    title: &str,
+    statement: String,
+    citations: Vec<ResearchSummaryCitation>,
+    fields: &[&str],
+    rule_id: Option<&str>,
+    reason: Option<&str>,
+) -> ResearchSummaryItem {
+    summary_item_with_values(
+        item_id,
+        title,
+        statement,
+        citations,
+        fields,
+        Vec::new(),
+        rule_id,
+        reason,
+    )
+}
+
+fn summary_item_with_values(
+    item_id: &str,
+    title: &str,
+    statement: String,
+    citations: Vec<ResearchSummaryCitation>,
+    fields: &[&str],
+    values: Vec<ResearchSummaryValue>,
+    rule_id: Option<&str>,
+    reason: Option<&str>,
+) -> ResearchSummaryItem {
+    ResearchSummaryItem {
+        item_id: item_id.into(),
+        title: title.into(),
+        statement,
+        citations,
+        fields: fields.iter().map(|field| (*field).into()).collect(),
+        values,
+        rule_id: rule_id.map(str::to_owned),
+        reason: reason.map(str::to_owned),
+    }
+}
+
+fn frequency_label(frequency_hz: f64) -> String {
+    format!("{:.6} MHz", frequency_hz / 1_000_000.0)
+}
+
+fn range_label(start_hz: i64, end_hz: i64) -> String {
+    format!(
+        "{:.6}–{:.6} MHz",
+        start_hz as f64 / 1_000_000.0,
+        end_hz as f64 / 1_000_000.0
+    )
+}
+
+fn build_research_summary(evidence: &[EvidenceReference]) -> ResearchSummary {
+    let available: Vec<&EvidenceReference> =
+        evidence.iter().filter(|item| item.available).collect();
+    let unavailable: Vec<&EvidenceReference> =
+        evidence.iter().filter(|item| !item.available).collect();
+    let mut measured_facts = Vec::new();
+    let mut interpretations = Vec::new();
+    let mut unknowns = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut recommendations = Vec::new();
+
+    for item in &available {
+        if item.source_type == "journal_session" && item.quality == "rf_survey_live" {
+            let outcome = item.session_outcome.as_deref().unwrap_or("in progress");
+            let windows = item
+                .survey_completed_windows
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "unknown".into());
+            let candidates = item
+                .survey_candidate_count
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "unknown".into());
+            measured_facts.push(summary_item_with_values(
+                &format!("survey-session:{}", item.source_id),
+                "Bounded survey coverage",
+                format!(
+                    "A bounded survey session ended with outcome {outcome}; {windows} completed sampled windows and {candidates} stored candidate regions were reported."
+                ),
+                vec![summary_citation(item, Some("survey coverage and outcome"))],
+                &["sessionOutcome", "surveyCompletedWindows", "surveyCandidateCount"],
+                [
+                    item.survey_completed_windows.map(|value| ResearchSummaryValue {
+                        field: "surveyCompletedWindows".into(),
+                        value: value.to_string(),
+                        unit: Some("completed windows".into()),
+                    }),
+                    item.survey_candidate_count.map(|value| ResearchSummaryValue {
+                        field: "surveyCandidateCount".into(),
+                        value: value.to_string(),
+                        unit: Some("candidate regions".into()),
+                    }),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                None,
+                None,
+            ));
+            if outcome != "completed" {
+                unknowns.push(summary_item(
+                    &format!("limited-session:{}", item.source_id),
+                    "Survey coverage is limited",
+                    format!(
+                        "This survey was {outcome}, so its sampled windows and gaps cannot support a complete statement about the requested range."
+                    ),
+                    vec![summary_citation(item, Some("sessionOutcome"))],
+                    &["sessionOutcome", "surveyCompletedWindows"],
+                    None,
+                    Some("low_quality_or_limited"),
+                ));
+            }
+        }
+
+        if item.source_type == "survey_candidate" {
+            let region = match (item.range_start_hz, item.range_end_hz) {
+                (Some(start), Some(end)) => range_label(start, end),
+                _ => "an unknown frequency region".into(),
+            };
+            let mut statement = format!(
+                "A bounded survey stored measured activity near {} in {}.",
+                item.frequency_hz
+                    .map(frequency_label)
+                    .unwrap_or_else(|| "an unknown frequency".into()),
+                region
+            );
+            let mut fields = vec!["frequencyHz", "rangeStartHz", "rangeEndHz"];
+            if let Some(prominence) = item.prominence_db {
+                statement.push_str(&format!(
+                    " The detector recorded {:.1} dB relative prominence.",
+                    prominence
+                ));
+                fields.push("prominenceDb");
+            }
+            let mut values = Vec::new();
+            if let Some(frequency) = item.frequency_hz {
+                values.push(ResearchSummaryValue {
+                    field: "frequencyHz".into(),
+                    value: frequency.to_string(),
+                    unit: Some("Hz".into()),
+                });
+            }
+            if let (Some(start), Some(end)) = (item.range_start_hz, item.range_end_hz) {
+                values.push(ResearchSummaryValue {
+                    field: "rangeStartHz/rangeEndHz".into(),
+                    value: format!("{start}–{end}"),
+                    unit: Some("Hz".into()),
+                });
+            }
+            if let Some(prominence) = item.prominence_db {
+                values.push(ResearchSummaryValue {
+                    field: "prominenceDb".into(),
+                    value: format!("{prominence:.1}"),
+                    unit: Some("relative dB".into()),
+                });
+            }
+            measured_facts.push(summary_item_with_values(
+                &format!("candidate:{}", item.source_id),
+                "Measured survey candidate",
+                statement,
+                vec![summary_citation(
+                    item,
+                    Some("candidate frequency and detector fields"),
+                )],
+                &fields,
+                values,
+                None,
+                None,
+            ));
+            if item.prominence_db.is_none() {
+                unknowns.push(summary_item(
+                    &format!("missing-prominence:{}", item.source_id),
+                    "Candidate prominence is unavailable",
+                    "The linked candidate has no stored relative prominence value, so its detector strength cannot be summarized here.".into(),
+                    vec![summary_citation(item, Some("prominenceDb"))],
+                    &["prominenceDb"],
+                    None,
+                    Some("missing_field"),
+                ));
+            }
+            if item.frequency_hz.is_none()
+                || item.range_start_hz.is_none()
+                || item.range_end_hz.is_none()
+            {
+                unknowns.push(summary_item(
+                    &format!("missing-frequency-region:{}", item.source_id),
+                    "Candidate frequency metadata is incomplete",
+                    "The linked candidate does not contain a complete frequency and region description, so the measured location cannot be stated precisely.".into(),
+                    vec![summary_citation(item, Some("frequencyHz/rangeStartHz/rangeEndHz"))],
+                    &["frequencyHz", "rangeStartHz", "rangeEndHz"],
+                    None,
+                    Some("missing_field"),
+                ));
+            }
+        }
+
+        if item.source_type == "observation" {
+            measured_facts.push(summary_item_with_values(
+                &format!("observation:{}", item.source_id),
+                "Saved decoder observation",
+                format!(
+                    "A live decoder observation is linked as {} at {}.",
+                    item.title,
+                    item.recorded_at_ms
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "an unknown time".into())
+                ),
+                vec![summary_citation(item, Some("decoder observation record"))],
+                &["title", "recordedAtMs", "quality"],
+                item.recorded_at_ms
+                    .map(|value| {
+                        vec![ResearchSummaryValue {
+                            field: "recordedAtMs".into(),
+                            value: value.to_string(),
+                            unit: Some("Unix milliseconds".into()),
+                        }]
+                    })
+                    .unwrap_or_default(),
+                None,
+                None,
+            ));
+        }
+    }
+
+    let mut capture_groups: BTreeMap<String, Vec<&EvidenceReference>> = BTreeMap::new();
+    for item in available
+        .iter()
+        .copied()
+        .filter(|item| item.source_type == "lab_capture")
+    {
+        let key = format!(
+            "{:?}|{:?}|{:?}",
+            item.capture_datatype, item.capture_sample_rate_hz, item.capture_duration_seconds
+        );
+        capture_groups.entry(key).or_default().push(item);
+    }
+    for (group_index, captures) in capture_groups.values().enumerate() {
+        let first = captures[0];
+        let statement = match (
+            first.capture_datatype.as_deref(),
+            first.capture_sample_rate_hz,
+            first.capture_duration_seconds,
+        ) {
+            (Some(datatype), Some(rate), Some(duration)) => format!(
+                "{} verified I/Q capture{} record {datatype} samples at {rate:.0} samples/s for {duration:.3} s.",
+                captures.len(),
+                if captures.len() == 1 { "" } else { "s" }
+            ),
+            _ => "A verified I/Q capture is linked, but its format, sample rate, or duration metadata is unavailable.".into(),
+        };
+        let citations = captures
+            .iter()
+            .map(|capture| summary_citation(capture, Some("capture format and duration metadata")))
+            .collect();
+        let mut values = Vec::new();
+        if let Some(datatype) = first.capture_datatype.as_deref() {
+            values.push(ResearchSummaryValue {
+                field: "captureDatatype".into(),
+                value: datatype.into(),
+                unit: Some("sample format".into()),
+            });
+        }
+        if let Some(rate) = first.capture_sample_rate_hz {
+            values.push(ResearchSummaryValue {
+                field: "captureSampleRateHz".into(),
+                value: format!("{rate:.0}"),
+                unit: Some("samples/s".into()),
+            });
+        }
+        if let Some(duration) = first.capture_duration_seconds {
+            values.push(ResearchSummaryValue {
+                field: "captureDurationSeconds".into(),
+                value: format!("{duration:.3}"),
+                unit: Some("s".into()),
+            });
+        }
+        measured_facts.push(summary_item_with_values(
+            &format!("capture-group:{group_index}"),
+            "Verified I/Q capture metadata",
+            statement,
+            citations,
+            &[
+                "captureDatatype",
+                "captureSampleRateHz",
+                "captureDurationSeconds",
+                "quality",
+            ],
+            values,
+            None,
+            None,
+        ));
+        if first.capture_datatype.is_none()
+            || first.capture_sample_rate_hz.is_none()
+            || first.capture_duration_seconds.is_none()
+        {
+            unknowns.push(summary_item(
+                &format!("missing-capture-metadata:{group_index}"),
+                "Capture metadata is incomplete",
+                "The linked verified capture is available, but its format, sample rate, or duration metadata is incomplete for a precise summary.".into(),
+                captures
+                    .iter()
+                    .map(|capture| summary_citation(capture, Some("capture format and duration metadata")))
+                    .collect(),
+                &["captureDatatype", "captureSampleRateHz", "captureDurationSeconds"],
+                None,
+                Some("missing_field"),
+            ));
+        }
+    }
+
+    let candidates: Vec<&EvidenceReference> = available
+        .iter()
+        .copied()
+        .filter(|item| item.source_type == "survey_candidate")
+        .collect();
+    if !candidates.is_empty() {
+        let recurring: Vec<&EvidenceReference> = candidates
+            .iter()
+            .copied()
+            .filter(|item| item.observed_pass_count.is_some_and(|count| count > 1))
+            .collect();
+        if !recurring.is_empty() {
+            let pass_count = recurring
+                .iter()
+                .filter_map(|item| item.observed_pass_count)
+                .max()
+                .unwrap_or(0);
+            let citations = recurring
+                .iter()
+                .map(|item| summary_citation(item, Some("observedPasses")))
+                .collect();
+            interpretations.push(summary_item(
+                "survey-recurrence",
+                "Recurrence within observed visits",
+                format!(
+                    "Some linked candidates were observed in as many as {pass_count} recorded survey passes. This makes the activity worth revisiting within comparable coverage; it does not establish continuous transmission or a shared physical source."
+                ),
+                citations,
+                &["observedPasses"],
+                Some("survey-repetition"),
+                None,
+            ));
+        }
+        interpretations.push(summary_item(
+            "relative-prominence",
+            "Relative prominence is not calibrated power",
+            "The linked survey prominence values are local detector comparisons, not calibrated power or SNR.".into(),
+            candidates
+                .iter()
+                .map(|item| summary_citation(item, Some("prominenceDb")))
+                .collect(),
+            &["prominenceDb"],
+            Some("energy-relative"),
+            None,
+        ));
+        let citations = candidates
+            .iter()
+            .map(|item| summary_citation(item, Some("candidate frequency and coverage")))
+            .collect();
+        recommendations.push(ResearchSummaryRecommendation {
+            recommendation_id: "focused-iq-capture".into(),
+            title: "Preserve a focused sample".to_string(),
+            question: "Does a deliberate recording preserve a repeatable feature for Laboratory inspection?".into(),
+            statement: "Use the existing bounded I/Q capture flow around a selected candidate, then inspect the authentic recording in Laboratory. This can preserve evidence for closer analysis but cannot establish modulation or identity.".into(),
+            destination: "Explore → I/Q Capture → Laboratory".into(),
+            citations,
+        });
+        recommendations.push(ResearchSummaryRecommendation {
+            recommendation_id: "repeat-bounded-survey".into(),
+            title: "Repeat comparable survey coverage".to_string(),
+            question: "Does the activity recur in another bounded visit with recorded coverage?".into(),
+            statement: "Repeat the same bounded range and passes, then compare actual windows, gaps, and candidates. A changed or empty result remains bounded evidence.".into(),
+            destination: "Explore → Discovery Survey".into(),
+            citations: candidates
+                .iter()
+                .map(|item| summary_citation(item, Some("survey candidate and observed passes")))
+                .collect(),
+        });
+    }
+
+    if !capture_groups.is_empty() {
+        let captures: Vec<&EvidenceReference> = available
+            .iter()
+            .copied()
+            .filter(|item| item.source_type == "lab_capture")
+            .collect();
+        interpretations.push(summary_item(
+            "capture-replay",
+            "A capture preserves samples, not an interpretation",
+            "Verified I/Q samples can support a repeatable Laboratory replay or measurement, but the capture metadata alone does not establish protocol, modulation, station, or physical identity.".into(),
+            captures
+                .iter()
+                .map(|item| summary_citation(item, Some("quality and capture metadata")))
+                .collect(),
+            &["quality", "captureDatatype", "captureSampleRateHz", "captureDurationSeconds"],
+            Some("capture-quality"),
+            None,
+        ));
+        recommendations.push(ResearchSummaryRecommendation {
+            recommendation_id: "laboratory-replay".into(),
+            title: "Inspect another Laboratory window".to_string(),
+            question: "Does the measured feature recur in another time window or analysis setting of the same recording?".into(),
+            statement: "Replay the verified capture in Laboratory with a deliberate time window or validated FFT setting and record the measured result separately.".into(),
+            destination: "Laboratory".into(),
+            citations: captures
+                .iter()
+                .map(|item| summary_citation(item, Some("captureId")))
+                .collect(),
+        });
+    }
+
+    if available
+        .iter()
+        .all(|item| item.source_type != "observation")
+        && !available.is_empty()
+    {
+        unknowns.push(summary_item(
+            "protocol-unknown",
+            "Protocol remains unknown",
+            "No linked live decoder observation is available in this investigation. The absence of a linked decode does not establish that no protocol or transmission exists.".into(),
+            available
+                .iter()
+                .map(|item| summary_citation(item, Some("available linked evidence")))
+                .collect(),
+            &["sourceType", "sourceId"],
+            Some("decode-boundary"),
+            Some("unresolved"),
+        ));
+    }
+
+    if !available.is_empty() {
+        unknowns.push(summary_item(
+            "identity-unknown",
+            "Physical identity remains unknown",
+            "The linked measurements do not establish a station, device, modulation, location, or unique physical transmitter. Measurements from different times or sessions are not assumed to share a source.".into(),
+            available
+                .iter()
+                .map(|item| summary_citation(item, Some("linked evidence")))
+                .collect(),
+            &["recordedAtMs", "sourceType", "sourceId"],
+            None,
+            Some("unsupported_identity_inference"),
+        ));
+    }
+
+    for item in &unavailable {
+        unknowns.push(summary_item(
+            &format!("unavailable:{}:{}", item.source_type, item.source_id),
+            "Linked source is unavailable",
+            format!(
+                "The linked {} record {} is unavailable; no replacement evidence was created.",
+                item.source_type, item.source_id
+            ),
+            vec![summary_citation(item, None)],
+            &["sourceType", "sourceId"],
+            None,
+            Some("unavailable_source"),
+        ));
+    }
+
+    for item in evidence.iter().filter(|item| item.available) {
+        if let (Some(start), Some(end)) = (item.range_start_hz, item.range_end_hz) {
+            if start > end {
+                conflicts.push(ResearchSummaryConflict {
+                    conflict_id: format!("range:{}", item.source_id),
+                    field: "rangeStartHz/rangeEndHz".into(),
+                    statement: format!(
+                        "The linked source reports a range beginning at {start} Hz after its reported end at {end} Hz; the range cannot be interpreted without correction."
+                    ),
+                    citations: vec![summary_citation(item, Some("rangeStartHz/rangeEndHz"))],
+                });
+            }
+            if let Some(frequency) = item.frequency_hz {
+                if frequency < start as f64 || frequency > end as f64 {
+                    conflicts.push(ResearchSummaryConflict {
+                        conflict_id: format!("frequency-range:{}", item.source_id),
+                        field: "frequencyHz/range".into(),
+                        statement: format!(
+                            "The linked source reports {} outside its stored range {}. The application does not choose which field is correct.",
+                            frequency_label(frequency),
+                            range_label(start, end)
+                        ),
+                        citations: vec![summary_citation(item, Some("frequencyHz/range"))],
+                    });
+                }
+            }
+        }
+        if let (Some(observed), Some(total)) = (item.observed_pass_count, item.survey_passes) {
+            if observed > total {
+                conflicts.push(ResearchSummaryConflict {
+                    conflict_id: format!("passes:{}", item.source_id),
+                    field: "observedPassCount/surveyPasses".into(),
+                    statement: format!(
+                        "The linked source reports observation in {observed} passes but only {total} total passes; the application does not reconcile those values."
+                    ),
+                    citations: vec![summary_citation(item, Some("observedPassCount/surveyPasses"))],
+                });
+            }
+        }
+    }
+
+    if !candidates.is_empty() {
+        interpretations.push(summary_item(
+            "tuner-artifacts",
+            "Window position needs skepticism",
+            "A candidate's bounded frequency region may be affected by center/DC behavior, edge attenuation, gain changes, or local interference. An overlapping retune can test whether the measured feature moves with the receiver window.".into(),
+            candidates
+                .iter()
+                .map(|item| summary_citation(item, Some("frequency region and detector limitations")))
+                .collect(),
+            &["rangeStartHz", "rangeEndHz", "limitations"],
+            Some("tuner-artifacts"),
+            None,
+        ));
+    }
+
+    ResearchSummary {
+        summary_version: "research-summary-1".into(),
+        measured_facts,
+        interpretations,
+        unknowns,
+        conflicts,
+        recommendations,
+        available_evidence_count: available.len(),
+        unavailable_evidence_count: unavailable.len(),
+    }
 }
 
 fn build_field_guide(evidence: &[EvidenceReference]) -> Vec<FieldGuideCard> {
@@ -3635,5 +4244,109 @@ mod tests {
         let cards = build_field_guide(&[empty, candidate]);
         assert!(!cards.iter().any(|card| card.rule_id == "empty-survey"));
         assert!(cards.iter().any(|card| card.rule_id == "energy-relative"));
+    }
+
+    #[test]
+    fn research_summary_cites_measured_fields_and_deduplicates_capture_interpretation() {
+        let mut candidate = guide_evidence("survey_candidate");
+        candidate.source_id = "candidate-97".into();
+        candidate.prominence_db = Some(8.0);
+        candidate.observed_pass_count = Some(3);
+        let mut first_capture = guide_evidence("lab_capture");
+        first_capture.source_id = "capture-1".into();
+        first_capture.capture_datatype = Some("cu8".into());
+        first_capture.capture_sample_rate_hz = Some(1_024_000.0);
+        first_capture.capture_duration_seconds = Some(1.0);
+        let mut second_capture = first_capture.clone();
+        second_capture.source_id = "capture-2".into();
+
+        let summary = build_research_summary(&[candidate, first_capture, second_capture]);
+        let candidate_fact = summary
+            .measured_facts
+            .iter()
+            .find(|item| item.item_id == "candidate:candidate-97")
+            .unwrap();
+        assert!(candidate_fact.statement.contains("97.700000 MHz"));
+        assert!(candidate_fact.statement.contains("8.0 dB"));
+        assert_eq!(candidate_fact.citations[0].source_id, "candidate-97");
+        assert!(candidate_fact.fields.contains(&"prominenceDb".into()));
+        assert_eq!(
+            summary
+                .interpretations
+                .iter()
+                .filter(|item| item.item_id == "capture-replay")
+                .count(),
+            1
+        );
+        let capture_interpretation = summary
+            .interpretations
+            .iter()
+            .find(|item| item.item_id == "capture-replay")
+            .unwrap();
+        assert_eq!(capture_interpretation.citations.len(), 2);
+    }
+
+    #[test]
+    fn research_summary_preserves_unknowns_unavailable_sources_and_real_conflicts() {
+        let mut candidate = guide_evidence("survey_candidate");
+        candidate.source_id = "candidate-433".into();
+        candidate.range_start_hz = Some(434_000_000);
+        candidate.range_end_hz = Some(433_000_000);
+        candidate.observed_pass_count = Some(4);
+        candidate.survey_passes = Some(3);
+        let mut unavailable = guide_evidence("lab_capture");
+        unavailable.source_id = "missing-capture".into();
+        unavailable.available = false;
+
+        let summary = build_research_summary(&[candidate, unavailable]);
+        assert!(
+            summary
+                .unknowns
+                .iter()
+                .any(|item| item.reason.as_deref() == Some("unavailable_source"))
+        );
+        assert!(
+            summary
+                .unknowns
+                .iter()
+                .any(|item| item.item_id == "protocol-unknown")
+        );
+        assert!(
+            summary
+                .conflicts
+                .iter()
+                .any(|item| item.field == "rangeStartHz/rangeEndHz")
+        );
+        assert!(
+            summary
+                .conflicts
+                .iter()
+                .any(|item| item.field == "observedPassCount/surveyPasses")
+        );
+        assert_eq!(summary.available_evidence_count, 1);
+        assert_eq!(summary.unavailable_evidence_count, 1);
+    }
+
+    #[test]
+    fn research_summary_reports_missing_capture_metadata_without_inference() {
+        let mut capture = guide_evidence("lab_capture");
+        capture.source_id = "capture-incomplete".into();
+        capture.capture_datatype = None;
+        capture.capture_sample_rate_hz = None;
+        capture.capture_duration_seconds = None;
+        let summary = build_research_summary(&[capture]);
+        let measured = summary
+            .measured_facts
+            .iter()
+            .find(|item| item.item_id == "capture-group:0")
+            .unwrap();
+        assert!(measured.values.is_empty());
+        assert!(
+            summary
+                .unknowns
+                .iter()
+                .any(|item| item.reason.as_deref() == Some("missing_field")
+                    && item.title == "Capture metadata is incomplete")
+        );
     }
 }

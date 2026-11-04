@@ -13,7 +13,13 @@ export interface Investigation {
 export interface ResearchEntry { entryId: string; investigationId: string; entryType: EntryType; body: string; hypothesisStatus: HypothesisStatus | null; createdAtMs: number; editedAtMs: number | null }
 export interface EvidenceReference { sourceType: string; sourceId: string; title: string; recordedAtMs: number | null; frequencyHz: number | null; rangeStartHz: number | null; rangeEndHz: number | null; summary: string; quality: string; available: boolean; journalRunId?: string | null; surveyRunId?: string | null; sessionOutcome?: string | null; surveyPasses?: number | null; surveyCompletedWindows?: number | null; surveyCandidateCount?: number | null; observedPassCount?: number | null; prominenceDb?: number | null; captureDatatype?: string | null; captureSampleRateHz?: number | null; captureDurationSeconds?: number | null }
 export interface FieldGuideCard { ruleId: string; title: string; measured: string; maySuggest: string; unknown: string; nextExperiment: string }
-export interface InvestigationDetail { investigation: Investigation; entries: ResearchEntry[]; evidence: EvidenceReference[]; fieldGuideVersion: string; fieldGuide: FieldGuideCard[] }
+export interface ResearchSummaryCitation { sourceType: string; sourceId: string; sourceTitle: string; available: boolean; field: string | null }
+export interface ResearchSummaryValue { field: string; value: string; unit: string | null }
+export interface ResearchSummaryItem { itemId: string; title: string; statement: string; citations: ResearchSummaryCitation[]; fields: string[]; values: ResearchSummaryValue[]; ruleId: string | null; reason: string | null }
+export interface ResearchSummaryConflict { conflictId: string; field: string; statement: string; citations: ResearchSummaryCitation[] }
+export interface ResearchSummaryRecommendation { recommendationId: string; title: string; question: string; statement: string; destination: string; citations: ResearchSummaryCitation[] }
+export interface ResearchSummary { summaryVersion: string; measuredFacts: ResearchSummaryItem[]; interpretations: ResearchSummaryItem[]; unknowns: ResearchSummaryItem[]; conflicts: ResearchSummaryConflict[]; recommendations: ResearchSummaryRecommendation[]; availableEvidenceCount: number; unavailableEvidenceCount: number }
+export interface InvestigationDetail { investigation: Investigation; entries: ResearchEntry[]; evidence: EvidenceReference[]; fieldGuideVersion: string; fieldGuide: FieldGuideCard[]; researchSummary: ResearchSummary }
 export interface CollectionSpecimen { specimenId: string; name: string; identityStatus: "unidentified" | "tentative"; notes: string | null; classification: string | null; investigationId: string | null; createdAtMs: number; updatedAtMs: number; evidenceCount: number }
 
 export function listInvestigations(includeArchived = false) { return invoke<Investigation[]>("list_investigations", { includeArchived }); }

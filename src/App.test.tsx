@@ -883,6 +883,52 @@ describe("research investigations workspace", () => {
     expect(invokeMock.mock.calls.some(([command, args]) => command === "link_investigation_evidence" && (args as { evidence: unknown[] }).evidence.length === 1)).toBe(true);
   });
 
+  it("renders the typed research summary with cited findings and source navigation", async () => {
+    const candidate = { sourceType: "survey_candidate", sourceId: "candidate-97", title: "Measured candidate", recordedAtMs: 1000, frequencyHz: 97700000, rangeStartHz: 97700000, rangeEndHz: 97710000, summary: "Relative prominence 8.0 dB", quality: "rf_survey_live", available: true, surveyRunId: "survey-run-97", prominenceDb: 8, observedPassCount: 3 };
+    const capture = { sourceType: "lab_capture", sourceId: "capture-97", title: "Verified capture", recordedAtMs: 2000, frequencyHz: 97700000, rangeStartHz: null, rangeEndHz: null, summary: "cu8; verified_at_import", quality: "verified_at_import", available: true };
+    const linked = { ...emptyDetail, evidence: [candidate, capture], researchSummary: { summaryVersion: "research-summary-1", availableEvidenceCount: 2, unavailableEvidenceCount: 0, measuredFacts: [{ itemId: "candidate:candidate-97", title: "Measured survey candidate", statement: "A bounded survey stored measured activity near 97.700000 MHz in 97.700000–97.710000 MHz. The detector recorded 8.0 dB relative prominence.", citations: [{ sourceType: "survey_candidate", sourceId: "candidate-97", sourceTitle: "Measured candidate", available: true, field: "prominenceDb" }], fields: ["frequencyHz", "prominenceDb"], ruleId: null, reason: null }], interpretations: [{ itemId: "capture-replay", title: "A capture preserves samples, not an interpretation", statement: "Verified I/Q samples can support a Laboratory replay.", citations: [{ sourceType: "lab_capture", sourceId: "capture-97", sourceTitle: "Verified capture", available: true, field: "captureId" }], fields: ["quality"], ruleId: "capture-quality", reason: null }], unknowns: [{ itemId: "identity-unknown", title: "Physical identity remains unknown", statement: "The linked measurements do not establish a station, device, modulation, location, or unique physical transmitter.", citations: [{ sourceType: "survey_candidate", sourceId: "candidate-97", sourceTitle: "Measured candidate", available: true, field: "linked evidence" }], fields: ["sourceId"], ruleId: null, reason: "unsupported_identity_inference" }], conflicts: [], recommendations: [{ recommendationId: "focused-iq-capture", title: "Preserve a focused sample", question: "Does a deliberate recording preserve a repeatable feature?", statement: "Use the existing bounded I/Q capture flow.", destination: "Explore → I/Q Capture → Laboratory", citations: [{ sourceType: "survey_candidate", sourceId: "candidate-97", sourceTitle: "Measured candidate", available: true, field: "candidate frequency" }] }] } };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([]);
+      const humanLinked = { ...linked, entries: [{ entryId: "note-97", investigationId: "investigation-97", entryType: "observation", body: "Human listener reported hearing audio near this activity.", hypothesisStatus: null, createdAtMs: 20, editedAtMs: null }] };
+      if (command === "get_investigation") return Promise.resolve(humanLinked);
+      if (command === "list_lab_captures") return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    expect(container.querySelector('[data-testid="investigation-glance"]')).toBeTruthy();
+    expect(container.textContent).toContain("Investigation at a glance");
+    expect(container.textContent).toContain("Human-authored observation");
+    expect(container.textContent).toContain("Software does not verify this statement.");
+    expect(container.textContent).toContain("Measured facts");
+    expect(container.textContent).toContain("8.0 dB relative prominence");
+    expect(container.textContent).toContain("Physical identity remains unknown");
+    expect(container.textContent).toContain("Preserve a focused sample");
+    expect(container.querySelectorAll("details.summary-item").length).toBeGreaterThan(0);
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Open Verified capture"))?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command]) => command === "list_lab_captures")).toBe(true);
+  });
+
+  it("shows honest glance fallback when linked evidence is unavailable or incomplete", async () => {
+    const missing = { ...emptyDetail, evidence: [{ sourceType: "lab_capture", sourceId: "missing-capture", title: "Unavailable capture", recordedAtMs: null, frequencyHz: null, rangeStartHz: null, rangeEndHz: null, summary: "original record unavailable", quality: "unavailable", available: false }], researchSummary: { summaryVersion: "research-summary-1", availableEvidenceCount: 0, unavailableEvidenceCount: 1, measuredFacts: [], interpretations: [], unknowns: [{ itemId: "unavailable:lab_capture:missing-capture", title: "Linked source is unavailable", statement: "The linked lab_capture record is unavailable; no replacement evidence was created.", citations: [{ sourceType: "lab_capture", sourceId: "missing-capture", sourceTitle: "Unavailable capture", available: false, field: null }], fields: ["sourceId"], ruleId: null, reason: "unavailable_source" }], conflicts: [], recommendations: [] } };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([]);
+      if (command === "get_investigation") return Promise.resolve(missing);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("No available measured values are present");
+    expect(container.textContent).toContain("Linked source is unavailable");
+    expect(container.textContent).toContain("unavailable links");
+  });
+
   it("renders chronological entries and only exposes curation after authentic evidence is linked", async () => {
     const linked = { ...emptyDetail, evidence: [{ sourceType: "lab_capture", sourceId: "iq-real", title: "Verified capture", recordedAtMs: 10, frequencyHz: 433920000, rangeStartHz: null, rangeEndHz: null, summary: "imported; verified_at_import", quality: "verified_at_import", available: true }], fieldGuide: [{ ruleId: "real", title: "Capture preserves samples", measured: "real bytes", maySuggest: "inspect", unknown: "identity unknown", nextExperiment: "repeat" }] };
     invokeMock.mockImplementation((command) => {

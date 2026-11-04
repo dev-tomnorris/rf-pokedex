@@ -1,6 +1,6 @@
 # RF Pokédex — User Guide and Intended Experience
 
-**Version:** Product UX baseline, 2026-11-04; NOAA-first roadmap and accepted 007D-A research revision. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
+**Version:** Product UX baseline, 2026-11-04; NOAA-first roadmap and accepted 007D-A/B1 research revision. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
 
 ## What RF Pokédex is for
 
@@ -28,9 +28,9 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 **Explore Discovery (Task 007C implementation):** choose the measured survey mode after selecting a uniquely identified receiver, enter a bounded range and dwell, and inspect sequential native I/Q windows. The UI reports actual windows, samples, gaps, relative candidates and detector limitations. Candidate regions are not stations, devices, modulation or protocol identities. Select a candidate to prefill the existing I/Q Capture frequency, then switch deliberately to capture and open the verified recording in Laboratory. The native survey and handoff path has been hardware-accepted on the silver Nooelec SMArt XTR v5; this does not establish calibrated power, transmitter identity, modulation, protocol or continuous coverage. A quiet band must remain an honest empty result.
 
-**Research Investigations (Task 007D-A):** create a notebook around authentic saved evidence, attach survey candidates/I/Q captures/supported decoder records, add timestamped observations, hypotheses, questions and conclusions, and read the deterministic `field-guide-2`. Measured statements use stored source metadata; suggestions and uncertainty are separate. Evidence cards navigate to their exact supported Journal or Laboratory source. The guide is not automatic signal identification, and human research entries are never rewritten by it.
+**Research Investigations (Task 007D-A/B1):** create a notebook around authentic saved evidence, attach survey candidates/I/Q captures/supported decoder records, add timestamped observations, hypotheses, questions and conclusions, and read the deterministic `field-guide-2` plus the typed `research-summary-1` Investigation at a glance. The glance answers what was observed, what the evidence may suggest, what remains unknown and one useful next step. Detailed findings expose measured values, units, fields, citations and source navigation; human research entries remain attributed and are never rewritten or verified by the software. The summary is not automatic signal identification.
 
-**Not yet available:** FM broadcast audio, SatDump orchestration, ML, optional local LLM assistance, and 007D-B guided research enhancements. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
+**Not yet available:** FM broadcast audio, SatDump orchestration, ML, optional local LLM assistance, 007D-B2 guided experiments and 007D-B3 Collection learning progression. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
 
 ## Example future expeditions
 
