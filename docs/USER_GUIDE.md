@@ -26,7 +26,9 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 **Collection:** curate a specimen only from an actually saved, real decoder observation. The real Collection can be empty. Explicitly synthetic sample expedition data appear in a **separate read-only Sample Gallery**; they cannot be promoted into a real discovery.
 
-**Not yet available:** automatic band survey, FM broadcast audio, SatDump orchestration, ML or AI guide. The offline Laboratory now accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; it does not acquire live I/Q. NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
+**Explore Discovery (Task 007C implementation):** choose the measured survey mode after selecting a uniquely identified receiver, enter a bounded range and dwell, and inspect sequential native I/Q windows. The UI reports actual windows, samples, gaps, relative candidates and detector limitations. Candidate regions are not stations, devices, modulation or protocol identities. Select a candidate to prefill the existing I/Q Capture frequency, then switch deliberately to capture and open the verified recording in Laboratory. The native survey and handoff path has been hardware-accepted on the silver Nooelec SMArt XTR v5; this does not establish calibrated power, transmitter identity, modulation, protocol or continuous coverage. A quiet band must remain an honest empty result.
+
+**Not yet available:** FM broadcast audio, SatDump orchestration, ML or AI guide, Research Notebook and automatic unidentified Collection specimens. The offline Laboratory now accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
 
 ## Example future expeditions
 

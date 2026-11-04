@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ReceiverDescriptor } from "./receiverDiscovery";
 import type { ExplorationPlan, ExplorationProfileId, ExplorationProfileRequest } from "./liveExpedition";
+import type { SurveyCandidate, SurveyWindow } from "./discovery";
 import type { CapturePlan } from "./iqCapture";
 
 export interface JournalDiagnostic {
@@ -11,7 +12,7 @@ export interface JournalDiagnostic {
 
 export interface JournalSession {
   runId: string;
-  sourceKind: "rtl_433_live" | "weather_radio_live" | "iq_capture_live";
+  sourceKind: "rtl_433_live" | "weather_radio_live" | "iq_capture_live" | "rf_survey_live";
   createdAtMs: number;
   startedAtMs: number | null;
   endedAtMs: number | null;
@@ -36,6 +37,8 @@ export interface JournalSession {
   observationCount: number;
   diagnostics: JournalDiagnostic[];
   captureId: string | null;
+  surveyStartFrequencyHz?: number | null;
+  surveyEndFrequencyHz?: number | null;
 }
 
 export interface JournalObservation {
@@ -58,6 +61,8 @@ export interface JournalObservation {
 export interface JournalSessionDetail {
   session: JournalSession;
   observations: JournalObservation[];
+  surveyWindows?: SurveyWindow[];
+  surveyCandidates?: SurveyCandidate[];
 }
 
 export type EvidenceLabel = "unidentified" | "candidate" | "user_labeled";

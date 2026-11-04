@@ -20,6 +20,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 const invokeMock = vi.mocked(invoke);
 
+function setInputValue(input: HTMLInputElement | null, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input?.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 afterEach(() => {
   if (root) act(() => root?.unmount());
   root = undefined;
@@ -205,42 +211,192 @@ describe("receiver scan panel", () => {
     act(() => appRoot.render(<App />));
     expect(container.textContent).toContain("Live listening is bounded");
     expect(container.textContent).toContain("Live RTL-433 expedition");
-    expect(container.textContent).toContain("Select a receiver first");
+     expect(container.textContent).toContain("Select a receiver first");
     expect(container.textContent).toContain("No active reception");
   });
 
+  it("opens the bounded discovery survey with honest measurement language", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("Explore Discovery")) as HTMLSelectElement;
+    expect(mode).toBeTruthy();
+    act(() => { mode.value = "survey"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.textContent).toContain("Explore Discovery");
+    expect(container.textContent).toContain("genuine I/Q windows");
+    expect(container.textContent).toContain("Relative detector, not an identification");
+    expect(container.textContent).toContain("Start measured survey");
+  });
+
+  it("uses one guided profile to populate editable survey controls", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("Explore Discovery")) as HTMLSelectElement;
+    act(() => { mode.value = "survey"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    const profile = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("FM Broadcast")) as HTMLSelectElement;
+    expect(profile).toBeTruthy();
+    act(() => { profile.value = "noaa_weather"; profile.dispatchEvent(new Event("change", { bubbles: true })); });
+    const inputs = [...container.querySelectorAll<HTMLInputElement>(".discovery-panel input[type=number]")];
+    expect(inputs[0]?.value).toBe("162400000");
+    expect(inputs[1]?.value).toBe("162550000");
+    act(() => setInputValue(inputs[0], "162425000"));
+    expect(inputs[0]?.value).toBe("162425000");
+    expect(container.textContent).toContain("Estimated sampling time");
+  });
+
+  it("keeps global exploration navigation available across survey profiles and modes", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const globalMode = () => container.querySelector<HTMLSelectElement>('select[aria-label="Exploration mode"]');
+    const changeGlobalMode = (value: string) => act(() => { const select = globalMode(); if (!select) throw new Error("global exploration mode is missing"); select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(globalMode()).toBeTruthy();
+    changeGlobalMode("survey");
+    expect(globalMode()).toBeTruthy();
+    const profile = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("FM Broadcast")) as HTMLSelectElement;
+    act(() => { profile.value = "manual"; profile.dispatchEvent(new Event("change", { bubbles: true })); });
+    const start = container.querySelector<HTMLInputElement>(".discovery-panel input[type=number]");
+    act(() => setInputValue(start, "101000000"));
+    act(() => { const current = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("1 second")) as HTMLSelectElement; current.value = "2"; current.dispatchEvent(new Event("change", { bubbles: true })); });
+    changeGlobalMode("weather");
+    expect(container.textContent).toContain("NOAA Weather Radio");
+    expect(globalMode()).toBeTruthy();
+    changeGlobalMode("wireless");
+    expect(container.textContent).toContain("Live RTL-433 expedition");
+    expect(globalMode()).toBeTruthy();
+    changeGlobalMode("iq");
+    expect(container.textContent).toContain("General-purpose raw recording");
+    expect(globalMode()).toBeTruthy();
+    changeGlobalMode("survey");
+    expect(container.querySelector<HTMLInputElement>(".discovery-panel input[type=number]")?.value).toBe("101000000");
+    expect(container.querySelectorAll('select[aria-label="Exploration mode"]')).toHaveLength(1);
+    expect(invokeMock.mock.calls.some(([command]) => ["start_discovery_survey", "start_iq_capture", "start_live_expedition", "start_weather_radio"].includes(command as string))).toBe(false);
+  });
+
+  it("accepts serialized survey completion and ignores a duplicate terminal event", async () => {
+    const receiver = { index: 0, name: "Nooelec XTR v5", usb: { manufacturer: "Nooelec", product: "XTR v5", serial: "00000001", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "00000001", warning: null } };
+    const plan = { engine: "rtl_sdr", profileId: "discovery_survey_cu8", profileVersion: 1, startFrequencyHz: 96000000, endFrequencyHz: 99000000, centerFrequenciesHz: [96500000], sampleRateHz: 1024000, dwellSeconds: 1, fftSize: 1024, detectorVersion: "rf-pokedex-survey-detector-1", coverageNote: "Sequential windows only" };
+    const candidate = { candidateId: "candidate-1", centerFrequencyHz: 96500000, regionStartHz: 96499000, regionEndHz: 96501000, relativeLevelDb: 8.5, prominenceDb: 5, binResolutionHz: 1000, windowIndices: [0], explanation: "Measured fixture activity", limitations: ["relative level"] };
+    const ended = { event: "ended", data: { runId: "survey-1", outcome: "ended", windows: [], candidates: [candidate], journalPersisted: true, diagnosticTail: ["survey complete"] } };
+    const duplicateEnded = { event: "ended", data: { runId: "survey-1", outcome: "failed", windows: [], candidates: [], journalPersisted: false, diagnosticTail: ["duplicate terminal"] } };
+    invokeMock.mockImplementation((command, args) => {
+      if (command === "list_rtl_sdr_receivers") return Promise.resolve({ receivers: [receiver] });
+      if (command === "start_discovery_survey") {
+        const channel = (args as { channel?: { onmessage?: (event: unknown) => void } }).channel;
+        channel?.onmessage?.({ event: "stage", data: { runId: "survey-1", stage: "preflight", message: "ready" } });
+        channel?.onmessage?.({ event: "started", data: { runId: "survey-1", receiver, plan, totalWindows: 1 } });
+        channel?.onmessage?.(ended);
+        channel?.onmessage?.(duplicateEnded);
+        return Promise.resolve("survey-1");
+      }
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+    act(() => root?.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("Explore Discovery")) as HTMLSelectElement;
+    act(() => { mode.value = "survey"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => { scan?.click(); await Promise.resolve(); });
+    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => select?.click());
+    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start measured survey"));
+    await act(async () => { start?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("completed");
+    expect(container.textContent).toContain("96.500000 MHz");
+    expect(container.textContent).not.toContain("duplicate terminal");
+    const globalMode = container.querySelector<HTMLSelectElement>('select[aria-label="Exploration mode"]');
+    expect(globalMode).toBeTruthy();
+    act(() => { globalMode!.value = "weather"; globalMode!.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.textContent).toContain("NOAA Weather Radio");
+  });
+
   it("exposes a separate bounded I/Q capture mode and sends the selected receiver parameters", async () => {
-    invokeMock.mockImplementation((command) => command === "list_rtl_sdr_receivers" ? Promise.resolve({ receivers: [{ index: 0, name: "Fake receiver", usb: { manufacturer: "Test", product: "Fake", serial: "IQ-1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "IQ-1", warning: null } }] }) : command === "start_iq_capture" ? Promise.resolve("iq-run") : Promise.resolve(undefined));
+     const receiver = { index: 0, name: "Fake receiver", usb: { manufacturer: "Test", product: "Fake", serial: "IQ-1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "IQ-1", warning: null } };
+     invokeMock.mockImplementation((command) => command === "list_rtl_sdr_receivers" ? Promise.resolve({ receivers: [receiver] }) : command === "start_iq_capture" ? Promise.resolve("iq-run") : Promise.resolve(undefined));
     container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
     act(() => root?.render(<App />));
     const getMode = () => [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
     const mode = getMode();
     act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
-    expect(container.textContent).toContain("Center frequency is not the same as a channel frequency");
-    expect(container.textContent).toContain("162.350 MHz");
-    expect(container.textContent).toContain("1.024 MS/s");
-    expect(container.textContent).toContain("Estimated size");
-    expect(container.textContent).toContain("Select a receiver first");
+     expect(container.textContent).toContain("General-purpose raw recording");
+     expect(container.textContent).toContain("Approximate sampled bandwidth");
+     expect(container.textContent).toContain("1,024,000 samples/s");
+     expect(container.textContent).toContain("Estimated output");
+     expect(container.textContent).toContain("Start I/Q capture");
     expect(container.textContent).not.toContain("60 seconds requested");
     expect(container.textContent).not.toContain("Live RTL-433 expedition");
     expect(container.querySelector(".explore-workspace .iq-capture-panel")).toBeTruthy();
     expect(container.querySelector(".source-grid .iq-capture-panel")).toBeNull();
     const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
     await act(async () => { scan?.click(); await Promise.resolve(); });
-    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
-    act(() => select?.click());
-    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+     const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+     act(() => select?.click());
+     const frequency = container.querySelector<HTMLInputElement>('.iq-capture-panel input[type="number"]');
+     act(() => setInputValue(frequency, "97600000"));
+     const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
     expect(start).toBeTruthy();
     await act(async () => { start?.click(); await Promise.resolve(); });
     const call = invokeMock.mock.calls.find(([command]) => command === "start_iq_capture");
-    expect(call?.[1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ centerFrequencyHz: 162350000, durationSeconds: 5, sampleRateHz: 1024000 }) }));
+     expect(call?.[1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ centerFrequencyHz: 97600000, receiver, durationSeconds: 5, sampleRateHz: 1024000 }) }));
     act(() => { const currentMode = getMode(); currentMode.value = "wireless"; currentMode.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(container.textContent).toContain("Live RTL-433 expedition");
     expect(container.textContent).toContain("60 seconds requested");
     act(() => { const currentMode = getMode(); currentMode.value = "weather"; currentMode.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(container.textContent).toContain("NOAA Weather Radio");
     expect(container.textContent).toContain("Audio path");
-    expect(container.querySelector(".iq-capture-panel")).toBeNull();
+     expect(container.querySelector(".iq-capture-panel")).toBeNull();
+  });
+
+  it("shows invalid-frequency and backend-start errors, then permits retry", async () => {
+    const receiver = { index: 0, name: "Fake receiver", usb: { manufacturer: "Test", product: "Fake", serial: "IQ-1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "IQ-1", warning: null } };
+    let attempts = 0;
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_rtl_sdr_receivers") return Promise.resolve({ receivers: [receiver] });
+      if (command === "start_iq_capture") { attempts += 1; return attempts === 1 ? Promise.reject(new Error("receiver is busy")) : Promise.resolve("iq-retry"); }
+      return Promise.resolve(undefined);
+    });
+    container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+    act(() => root?.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
+    act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => { scan?.click(); await Promise.resolve(); });
+    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => select?.click());
+    const frequency = container.querySelector<HTMLInputElement>('.iq-capture-panel input[type="number"]');
+    const start = () => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+    act(() => setInputValue(frequency, "97600000"));
+    await act(async () => { start()?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("receiver is busy");
+    await act(async () => { start()?.click(); await Promise.resolve(); });
+    expect(attempts).toBe(2);
+    expect(container.textContent).toContain("preparing");
+  });
+
+  it("shows a visible validation error for an invalid capture frequency", async () => {
+    const receiver = { index: 0, name: "Fake receiver", usb: { manufacturer: "Test", product: "Fake", serial: "IQ-1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "IQ-1", warning: null } };
+    invokeMock.mockImplementation((command) => command === "list_rtl_sdr_receivers" ? Promise.resolve({ receivers: [receiver] }) : Promise.resolve("unused"));
+    container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+    act(() => root?.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
+    act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => { scan?.click(); await Promise.resolve(); });
+    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => select?.click());
+    const frequency = container.querySelector<HTMLInputElement>('.iq-capture-panel input[type="number"]');
+    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+    act(() => setInputValue(frequency, "0"));
+    await act(async () => { start?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Center frequency must be an integer");
+    expect(invokeMock.mock.calls.some(([command]) => command === "start_iq_capture")).toBe(false);
   });
 
   it("keeps Explore responsive after terminal I/Q delivery and ignores repeated completion", async () => {
@@ -266,12 +422,16 @@ describe("receiver scan panel", () => {
     act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
     const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
     await act(async () => { scan?.click(); await Promise.resolve(); });
-    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
-    act(() => select?.click());
-    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+     const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+     act(() => select?.click());
+     const frequency = container.querySelector<HTMLInputElement>('.iq-capture-panel input[type="number"]');
+      act(() => setInputValue(frequency, "97600000"));
+     const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
     await act(async () => { start?.click(); await Promise.resolve(); });
-    expect(container.textContent).toContain("completed");
-    expect(container.textContent?.match(/native complete/g)?.length).toBe(1);
+     expect(container.textContent).toContain("completed");
+     expect(container.textContent?.match(/native complete/g)?.length).toBe(1);
+     expect(container.textContent).toContain("View in Journal");
+     expect(container.textContent).toContain("Analyze in Laboratory");
     expect(container.querySelector(".iq-capture-panel")).toBeTruthy();
     const currentMode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
     act(() => { currentMode.value = "wireless"; currentMode.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -295,9 +455,11 @@ describe("receiver scan panel", () => {
     act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
     const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
     await act(async () => { scan?.click(); await Promise.resolve(); });
-    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
-    act(() => select?.click());
-    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+     const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+     act(() => select?.click());
+     const frequency = container.querySelector<HTMLInputElement>('.iq-capture-panel input[type="number"]');
+      act(() => setInputValue(frequency, "97600000"));
+     const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
     await act(async () => { start?.click(); await Promise.resolve(); });
     expect(container.textContent).toContain("failed");
     expect(container.textContent).toContain("invalid lifecycle event");
@@ -322,9 +484,11 @@ describe("receiver scan panel", () => {
     act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
     const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
     await act(async () => { scan?.click(); await Promise.resolve(); });
-    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
-    act(() => select?.click());
-    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+     const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+     act(() => select?.click());
+     const frequency = container.querySelector<HTMLInputElement>('.iq-capture-panel input[type="number"]');
+      act(() => setInputValue(frequency, "97600000"));
+     const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
     await act(async () => { start?.click(); await Promise.resolve(); });
     expect(container.textContent).toContain("MANUALLY STOPPED / CANCELED");
     expect(container.textContent).toContain("500 of 10,240,000 bytes");
@@ -400,7 +564,7 @@ describe("receiver scan panel", () => {
       await Promise.resolve();
     });
     expect(channel).toBeTruthy();
-    expect(container.querySelectorAll(".live-field select:disabled")).toHaveLength(3);
+    expect(container.querySelectorAll(".live-field select:disabled")).toHaveLength(4);
     expect(container.querySelectorAll(".live-field input:disabled")).toHaveLength(1);
   });
 
@@ -560,6 +724,25 @@ describe("durable journal", () => {
     await act(async () => { card?.click(); await Promise.resolve(); });
     expect(container.textContent).toContain("Real decoder / rtl_433 · curated");
     expect(container.textContent).toContain("{\"unknown\":true}");
+  });
+
+  it("renders reopened survey sessions as measured spectrum evidence", async () => {
+    const session = { runId: "survey-run", sourceKind: "rf_survey_live", createdAtMs: 1, startedAtMs: 2, endedAtMs: 3, decoderName: "rtl_sdr", decoderVersion: null, configuredFrequencyHz: 96000000, surveyStartFrequencyHz: 96000000, surveyEndFrequencyHz: 99000000, maxDurationSeconds: 3, listeningDurationMs: 3000, receiverSnapshot: { index: 0, name: "Receiver", usb: { manufacturer: "Test", product: "Dongle", serial: "S1", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "S1", warning: null } }, outcome: "ended", exitCode: 0, observationCount: 0, diagnostics: [], effectivePlan: { frequenciesHz: [96500000], coverageKind: "sequential_survey" } };
+    invokeMock.mockImplementation((command) => command === "list_journal_sessions" ? Promise.resolve([session]) : command === "get_journal_session" ? Promise.resolve({ session, observations: [], surveyWindows: [{ windowIndex: 0 }], surveyCandidates: [{ candidateId: "candidate-1", centerFrequencyHz: 96718000, regionStartHz: 96717000, regionEndHz: 96719000, relativeLevelDb: 8, prominenceDb: 5, windowIndices: [0], explanation: "Measured activity", limitations: ["relative"] }] }) : Promise.resolve(undefined));
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const appRoot = createRoot(container);
+    root = appRoot;
+    act(() => appRoot.render(<App />));
+    const journalButton = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Journal"));
+    await act(async () => { journalButton?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("RTL-SDR spectrum survey");
+    const sessionButton = container.querySelector<HTMLButtonElement>(".journal-session-card");
+    await act(async () => { sessionButton?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Measured activity is not an identification");
+    expect(container.textContent).toContain("Completed windows");
+    expect(container.textContent).toContain("Candidates");
+    expect(container.textContent).toContain("96.718000 MHz");
   });
 
   it("uses curated discovery count instead of loaded synthetic fixture models", async () => {

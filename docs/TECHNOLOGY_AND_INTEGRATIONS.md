@@ -83,7 +83,7 @@ RTL-SDR dongles cannot simply be opened concurrently by SDR++, `rtl_433`, and Sa
 
 1. **Known-channel check:** tune channels one by one (e.g., NOAA's seven weather-radio channels). May measure energy and/or listen when the correct engine exists.
 2. **Protocol decoder hopping:** instruct `rtl_433` to dwell at several supported sensor frequencies. It can miss short bursts on a frequency it is not currently watching. Expose dwell, coverage and the engine's actual behavior.
-3. **Wide-range spectrum survey:** acquire short I/Q windows at successive center frequencies, measure spectral energy and store actual coverage/timing. This requires a native SDR acquisition and DSP path, **not** `rtl_433` JSON.
+3. **Wide-range spectrum survey:** acquire short I/Q windows at successive center frequencies, measure spectral energy and store actual coverage/timing. Task 007C implements a small bounded version with native `rtl_sdr`, 1.024 MS/s `cu8`, 1024-point Hann FFTs, local-median prominence and explicit gaps. It is sequential and **not** `rtl_433` JSON or continuous blanket observation.
 4. **Satellite pass reception:** schedule/tune for a selected satellite/downlink and process it through SatDump; *not* continuously sweep arbitrary frequencies while the pass occurs.
 5. **Manual tuning:** stay on a user-selected frequency and use a compatible demodulator; exposure of receiver controls is limited to those actually supported by the chosen engine.
 

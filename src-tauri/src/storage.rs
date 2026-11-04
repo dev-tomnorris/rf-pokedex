@@ -1,9 +1,10 @@
+use crate::discovery::{SurveyCandidate, SurveyPlan, SurveyWindow};
 use crate::live_rtl433::{
     ExplorationPlan, ExplorationProfileRequest, LiveObservation, MAX_DURATION_SECONDS,
 };
 use crate::receiver_discovery::ReceiverDescriptor;
 use crate::spectrum_lab::LabCapture;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-const SCHEMA_VERSION: i32 = 10;
+const SCHEMA_VERSION: i32 = 12;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -50,6 +51,8 @@ pub struct JournalSession {
     pub observation_count: i64,
     pub diagnostics: Vec<JournalDiagnostic>,
     pub capture_id: Option<String>,
+    pub survey_start_frequency_hz: Option<u64>,
+    pub survey_end_frequency_hz: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +87,8 @@ pub struct JournalObservation {
 pub struct JournalSessionDetail {
     pub session: JournalSession,
     pub observations: Vec<JournalObservation>,
+    pub survey_windows: Vec<SurveyWindow>,
+    pub survey_candidates: Vec<SurveyCandidate>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,7 +215,7 @@ impl JournalStore {
     ) -> Result<(), String> {
         if !matches!(
             source_kind,
-            "rtl_433_live" | "weather_radio_live" | "iq_capture_live"
+            "rtl_433_live" | "weather_radio_live" | "iq_capture_live" | "rf_survey_live"
         ) {
             return Err(format!("unsupported journal source kind: {source_kind}"));
         }
@@ -364,6 +369,83 @@ impl JournalStore {
         })
     }
 
+    pub fn create_survey_session(
+        &self,
+        run_id: &str,
+        receiver: &ReceiverDescriptor,
+        plan: &SurveyPlan,
+        requested: &serde_json::Value,
+        created_at_ms: i64,
+    ) -> Result<(), String> {
+        self.create_session_with_metadata(
+            run_id,
+            "rf_survey_live",
+            "rtl_sdr",
+            receiver,
+            created_at_ms,
+            plan.start_frequency_hz,
+            plan.estimated_total_seconds,
+            requested,
+            &serde_json::json!({
+                "engine": plan.engine.clone(),
+                "profileId": plan.profile_id.clone(),
+                "profileVersion": plan.profile_version,
+                "startFrequencyHz": plan.start_frequency_hz,
+                "endFrequencyHz": plan.end_frequency_hz,
+                "frequenciesHz": plan.center_frequencies_hz.clone(),
+                "hopping": true,
+                "dwellSeconds": plan.dwell_seconds,
+                "durationSeconds": plan.estimated_total_seconds,
+                "sampleRateHz": plan.sample_rate_hz,
+                "coverageKind": "sequential_survey",
+                "coverageNote": plan.coverage_note.clone(),
+                "mode": "spectrum_survey",
+                "provenanceNote": format!("Detector {}", plan.detector_version)
+                ,"passes": plan.passes,
+                "estimatedTotalSeconds": plan.estimated_total_seconds,
+                "groupingVersion": plan.grouping_version.clone(),
+                "groupingParameters": plan.grouping_parameters.clone()
+            }),
+        )
+    }
+
+    pub fn insert_survey_window(&self, run_id: &str, window: &SurveyWindow) -> Result<(), String> {
+        let diagnostic = window.diagnostic.as_deref();
+        self.with_connection(|connection| connection.execute(
+            "INSERT OR REPLACE INTO survey_windows (run_id, pass_index, window_index, center_frequency_hz, coverage_start_hz, coverage_end_hz, started_at_ms, ended_at_ms, dwell_seconds, sample_count, actual_bytes, status, diagnostic) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![run_id, window.pass_index as i64, window.window_index as i64, window.center_frequency_hz as i64, window.coverage_start_hz as i64, window.coverage_end_hz as i64, window.started_at_ms, window.ended_at_ms, window.dwell_seconds as i64, window.sample_count as i64, window.actual_bytes as i64, window.status.clone(), diagnostic],
+        ).map(|_| ()).map_err(db_error))
+    }
+
+    pub fn insert_survey_candidate(
+        &self,
+        run_id: &str,
+        candidate: &SurveyCandidate,
+    ) -> Result<(), String> {
+        let windows =
+            serde_json::to_string(&candidate.window_indices).map_err(|e| e.to_string())?;
+        let limitations =
+            serde_json::to_string(&candidate.limitations).map_err(|e| e.to_string())?;
+        let measurements =
+            serde_json::to_string(&candidate.measurements).map_err(|e| e.to_string())?;
+        let observed_passes =
+            serde_json::to_string(&candidate.observed_passes).map_err(|e| e.to_string())?;
+        self.with_connection(|connection| connection.execute(
+            "INSERT OR REPLACE INTO survey_candidates (candidate_id, run_id, center_frequency_hz, region_start_hz, region_end_hz, relative_level_db, prominence_db, bin_resolution_hz, window_indices_json, explanation, limitations_json, measurements_json, observed_passes_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![candidate.candidate_id.clone(), run_id, candidate.center_frequency_hz as i64, candidate.region_start_hz as i64, candidate.region_end_hz as i64, candidate.relative_level_db, candidate.prominence_db, candidate.bin_resolution_hz, windows, candidate.explanation.clone(), limitations, measurements, observed_passes],
+        ).map(|_| ()).map_err(db_error))
+    }
+
+    pub fn finish_survey_session(
+        &self,
+        run_id: &str,
+        outcome: &str,
+        ended_at_ms: i64,
+        diagnostics: &[String],
+    ) -> Result<(), String> {
+        self.finish_session(run_id, outcome, None, ended_at_ms, diagnostics)
+    }
+
     pub fn list_sessions(&self) -> Result<Vec<JournalSession>, String> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare("SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, outcome, exit_code, observation_count, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json, capture_id FROM sessions ORDER BY created_at_ms DESC").map_err(db_error)?;
@@ -379,7 +461,17 @@ impl JournalStore {
             let session = self.attach_diagnostics(connection, session)?;
             let mut statement = connection.prepare("SELECT observation_id, session_id, line_number, raw_json, fields_json, source_kind, receipt_timestamp_ms, decoder_timestamp_json, model, protocol_json, configured_frequency_hz, reported_frequency_json, reported_rssi_json, reported_snr_json FROM observations WHERE session_id = ?1 ORDER BY line_number").map_err(db_error)?;
             let observations = statement.query_map(params![run_id], observation_from_row).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?;
-            Ok(Some(JournalSessionDetail { session, observations }))
+            let mut windows = connection.prepare("SELECT pass_index, window_index, center_frequency_hz, coverage_start_hz, coverage_end_hz, started_at_ms, ended_at_ms, dwell_seconds, sample_count, actual_bytes, status, diagnostic FROM survey_windows WHERE run_id = ?1 ORDER BY pass_index, window_index").map_err(db_error)?;
+            let survey_windows = windows.query_map(params![run_id], |row| Ok(SurveyWindow { pass_index: row.get::<_, i64>(0)? as usize, window_index: row.get::<_, i64>(1)? as usize, center_frequency_hz: row.get::<_, i64>(2)? as u64, coverage_start_hz: row.get::<_, i64>(3)? as u64, coverage_end_hz: row.get::<_, i64>(4)? as u64, started_at_ms: row.get(5)?, ended_at_ms: row.get(6)?, dwell_seconds: row.get::<_, i64>(7)? as u64, sample_count: row.get::<_, i64>(8)? as u64, actual_bytes: row.get::<_, i64>(9)? as u64, status: row.get(10)?, diagnostic: row.get(11)? })).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?;
+            let mut candidates = connection.prepare("SELECT candidate_id, center_frequency_hz, region_start_hz, region_end_hz, relative_level_db, prominence_db, bin_resolution_hz, window_indices_json, explanation, limitations_json, measurements_json, observed_passes_json FROM survey_candidates WHERE run_id = ?1 ORDER BY center_frequency_hz").map_err(db_error)?;
+            let survey_start = session.survey_start_frequency_hz;
+            let survey_end = session.survey_end_frequency_hz;
+            let survey_candidates = candidates.query_map(params![run_id], |row| {
+                let region_start_hz = row.get::<_, i64>(2)? as u64;
+                let region_end_hz = row.get::<_, i64>(3)? as u64;
+                Ok(SurveyCandidate { candidate_id: row.get(0)?, center_frequency_hz: row.get::<_, i64>(1)? as u64, region_start_hz, region_end_hz, relative_level_db: row.get(4)?, prominence_db: row.get(5)?, bin_resolution_hz: row.get(6)?, window_indices: serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default(), explanation: row.get(8)?, limitations: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(), measurements: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(), observed_passes: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(), within_requested_range: survey_start.zip(survey_end).map_or(true, |(start, end)| region_end_hz >= start && region_start_hz <= end) })
+            }).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?;
+            Ok(Some(JournalSessionDetail { session, observations, survey_windows, survey_candidates }))
         })
     }
 
@@ -918,6 +1010,215 @@ fn migrate(connection: &Connection) -> Result<(), String> {
         migration?;
         verify_database_integrity(connection)?;
     }
+    if version < 11 {
+        if table_exists(connection, "sessions_v10")? {
+            return Err("incomplete v11 migration found sessions_v10; refusing to guess at foreign-key repair".into());
+        }
+        connection
+            .pragma_update(None, "foreign_keys", "OFF")
+            .map_err(db_error)?;
+        let migration = (|| {
+            let preserved_indexes: Vec<String> = connection
+            .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'sessions' AND sql IS NOT NULL")
+            .map_err(db_error)?
+            .query_map([], |row| row.get(0))
+            .map_err(db_error)?
+            .map(|row| row.map_err(db_error))
+            .collect::<Result<Vec<_>, _>>()?;
+            let preserved_triggers: Vec<String> = connection
+            .prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'sessions' AND sql IS NOT NULL")
+            .map_err(db_error)?
+            .query_map([], |row| row.get(0))
+            .map_err(db_error)?
+            .map(|row| row.map_err(db_error))
+            .collect::<Result<Vec<_>, _>>()?;
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            transaction
+            .execute_batch(
+                "CREATE TABLE sessions_v11 (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('rtl_433_live','weather_radio_live','iq_capture_live','rf_survey_live')), created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER, decoder_name TEXT NOT NULL, decoder_version TEXT, configured_frequency_hz INTEGER NOT NULL, max_duration_seconds INTEGER NOT NULL, listening_duration_ms INTEGER, receiver_snapshot_json TEXT NOT NULL, profile_id TEXT NOT NULL, profile_version INTEGER NOT NULL, configured_frequencies_json TEXT NOT NULL, hopping INTEGER NOT NULL, dwell_seconds INTEGER, sample_rate_hz INTEGER, coverage_kind TEXT NOT NULL, coverage_note TEXT NOT NULL, requested_profile_json TEXT NOT NULL, effective_plan_json TEXT NOT NULL, outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ended','empty','stopped','timeout','failed','cleanup_uncertain','interrupted')), exit_code INTEGER, observation_count INTEGER NOT NULL DEFAULT 0, capture_id TEXT);
+                 INSERT INTO sessions_v11 SELECT run_id, source_kind, created_at_ms, started_at_ms, ended_at_ms, decoder_name, decoder_version, configured_frequency_hz, max_duration_seconds, listening_duration_ms, receiver_snapshot_json, profile_id, profile_version, configured_frequencies_json, hopping, dwell_seconds, sample_rate_hz, coverage_kind, coverage_note, requested_profile_json, effective_plan_json, outcome, exit_code, observation_count, capture_id FROM sessions;
+                 DROP TABLE sessions;
+                 ALTER TABLE sessions_v11 RENAME TO sessions;
+                 CREATE INDEX sessions_recent ON sessions(created_at_ms DESC);",
+            )
+            .map_err(db_error)?;
+            for index in preserved_indexes {
+                if !index.contains("sessions_recent") {
+                    transaction.execute_batch(&index).map_err(db_error)?;
+                }
+            }
+            for trigger in preserved_triggers {
+                transaction.execute_batch(&trigger).map_err(db_error)?;
+            }
+            ensure_survey_table(
+                &transaction,
+                "survey_windows",
+                "CREATE TABLE survey_windows (run_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, window_index INTEGER NOT NULL, center_frequency_hz INTEGER NOT NULL, coverage_start_hz INTEGER NOT NULL, coverage_end_hz INTEGER NOT NULL, started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER NOT NULL, dwell_seconds INTEGER NOT NULL, sample_count INTEGER NOT NULL, actual_bytes INTEGER NOT NULL, status TEXT NOT NULL, diagnostic TEXT, PRIMARY KEY (run_id, window_index))",
+                &[
+                    "run_id",
+                    "window_index",
+                    "center_frequency_hz",
+                    "coverage_start_hz",
+                    "coverage_end_hz",
+                    "started_at_ms",
+                    "ended_at_ms",
+                    "dwell_seconds",
+                    "sample_count",
+                    "actual_bytes",
+                    "status",
+                    "diagnostic",
+                ],
+                &[&[
+                    "run_id",
+                    "window_index",
+                    "center_frequency_hz",
+                    "coverage_start_hz",
+                    "coverage_end_hz",
+                    "started_at_ms",
+                    "ended_at_ms",
+                    "dwell_seconds",
+                    "sample_count",
+                    "actual_bytes",
+                    "status",
+                    "diagnostic",
+                    "pass_index",
+                ]],
+            )?;
+            ensure_survey_table(
+                &transaction,
+                "survey_candidates",
+                "CREATE TABLE survey_candidates (candidate_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES sessions(run_id) ON DELETE CASCADE, center_frequency_hz INTEGER NOT NULL, region_start_hz INTEGER NOT NULL, region_end_hz INTEGER NOT NULL, relative_level_db REAL NOT NULL, prominence_db REAL NOT NULL, bin_resolution_hz REAL NOT NULL, window_indices_json TEXT NOT NULL, explanation TEXT NOT NULL, limitations_json TEXT NOT NULL)",
+                &[
+                    "candidate_id",
+                    "run_id",
+                    "center_frequency_hz",
+                    "region_start_hz",
+                    "region_end_hz",
+                    "relative_level_db",
+                    "prominence_db",
+                    "bin_resolution_hz",
+                    "window_indices_json",
+                    "explanation",
+                    "limitations_json",
+                ],
+                &[&[
+                    "candidate_id",
+                    "run_id",
+                    "center_frequency_hz",
+                    "region_start_hz",
+                    "region_end_hz",
+                    "relative_level_db",
+                    "prominence_db",
+                    "bin_resolution_hz",
+                    "window_indices_json",
+                    "explanation",
+                    "limitations_json",
+                    "measurements_json",
+                    "observed_passes_json",
+                ]],
+            )?;
+            transaction.execute_batch("CREATE INDEX IF NOT EXISTS survey_windows_recent ON survey_windows(run_id, window_index); CREATE INDEX IF NOT EXISTS survey_candidates_run ON survey_candidates(run_id, center_frequency_hz);").map_err(db_error)?;
+            verify_database_integrity_transaction(&transaction)?;
+            transaction
+                .execute_batch("PRAGMA user_version = 11;")
+                .map_err(db_error)?;
+            transaction.commit().map_err(db_error)?;
+            Ok::<(), String>(())
+        })();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .map_err(db_error)?;
+        migration?;
+        verify_database_integrity(connection)?;
+    }
+    if version < 12 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        validate_survey_table(
+            &transaction,
+            "survey_windows",
+            &[
+                "run_id",
+                "window_index",
+                "center_frequency_hz",
+                "coverage_start_hz",
+                "coverage_end_hz",
+                "started_at_ms",
+                "ended_at_ms",
+                "dwell_seconds",
+                "sample_count",
+                "actual_bytes",
+                "status",
+                "diagnostic",
+            ],
+            &[&[
+                "run_id",
+                "window_index",
+                "center_frequency_hz",
+                "coverage_start_hz",
+                "coverage_end_hz",
+                "started_at_ms",
+                "ended_at_ms",
+                "dwell_seconds",
+                "sample_count",
+                "actual_bytes",
+                "status",
+                "diagnostic",
+                "pass_index",
+            ]],
+        )?;
+        validate_survey_table(
+            &transaction,
+            "survey_candidates",
+            &[
+                "candidate_id",
+                "run_id",
+                "center_frequency_hz",
+                "region_start_hz",
+                "region_end_hz",
+                "relative_level_db",
+                "prominence_db",
+                "bin_resolution_hz",
+                "window_indices_json",
+                "explanation",
+                "limitations_json",
+            ],
+            &[&[
+                "candidate_id",
+                "run_id",
+                "center_frequency_hz",
+                "region_start_hz",
+                "region_end_hz",
+                "relative_level_db",
+                "prominence_db",
+                "bin_resolution_hz",
+                "window_indices_json",
+                "explanation",
+                "limitations_json",
+                "measurements_json",
+                "observed_passes_json",
+            ]],
+        )?;
+        if !column_exists(&transaction, "survey_windows", "pass_index")? {
+            transaction
+                .execute(
+                    "ALTER TABLE survey_windows ADD COLUMN pass_index INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(db_error)?;
+        }
+        if !column_exists(&transaction, "survey_candidates", "measurements_json")? {
+            transaction.execute("ALTER TABLE survey_candidates ADD COLUMN measurements_json TEXT NOT NULL DEFAULT '[]'", []).map_err(db_error)?;
+        }
+        if !column_exists(&transaction, "survey_candidates", "observed_passes_json")? {
+            transaction.execute("ALTER TABLE survey_candidates ADD COLUMN observed_passes_json TEXT NOT NULL DEFAULT '[]'", []).map_err(db_error)?;
+        }
+        verify_database_integrity_transaction(&transaction)?;
+        transaction
+            .execute_batch("PRAGMA user_version = 12;")
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    verify_database_integrity(connection)?;
     Ok(())
 }
 
@@ -943,6 +1244,110 @@ fn verify_database_integrity(connection: &Connection) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn verify_database_integrity_transaction(transaction: &Transaction<'_>) -> Result<(), String> {
+    let mut foreign_keys = transaction
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(db_error)?;
+    if foreign_keys
+        .query([])
+        .map_err(db_error)?
+        .next()
+        .map_err(db_error)?
+        .is_some()
+    {
+        return Err("journal migration produced a foreign-key violation".into());
+    }
+    let integrity: String = transaction
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(db_error)?;
+    if integrity != "ok" {
+        return Err(format!(
+            "journal migration integrity check failed: {integrity}"
+        ));
+    }
+    Ok(())
+}
+
+fn table_exists(connection: &Connection, name: &str) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(db_error)
+}
+
+fn ensure_survey_table(
+    transaction: &Transaction<'_>,
+    table: &str,
+    create_sql: &str,
+    expected_columns: &[&str],
+    compatible_columns: &[&[&str]],
+) -> Result<(), String> {
+    let exists: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if !exists {
+        transaction.execute_batch(create_sql).map_err(db_error)?;
+        return Ok(());
+    }
+    validate_survey_table(transaction, table, expected_columns, compatible_columns)
+}
+
+fn validate_survey_table(
+    transaction: &Transaction<'_>,
+    table: &str,
+    expected_columns: &[&str],
+    compatible_columns: &[&[&str]],
+) -> Result<(), String> {
+    let exists: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if !exists {
+        return Err(format!(
+            "required {table} table is missing during Task 007C migration"
+        ));
+    }
+    let mut statement = transaction
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(db_error)?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(db_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error)?;
+    if columns != expected_columns
+        && !compatible_columns
+            .iter()
+            .any(|candidate| columns == *candidate)
+    {
+        return Err(format!(
+            "existing {table} schema is incompatible with Task 007C"
+        ));
+    }
+    Ok(())
+}
+
+fn column_exists(transaction: &Transaction<'_>, table: &str, column: &str) -> Result<bool, String> {
+    transaction
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            params![table, column],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count == 1)
+        .map_err(db_error)
 }
 
 fn lab_capture_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LabCapture> {
@@ -975,6 +1380,14 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalSession>
     let frequencies_json: String = row.get(16)?;
     let requested_profile_json: String = row.get(22)?;
     let effective_plan_json: String = row.get(23)?;
+    let effective_plan_value: serde_json::Value = serde_json::from_str(&effective_plan_json)
+        .map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                23,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
     Ok(JournalSession {
         run_id: row.get(0)?,
         source_kind: row.get(1)?,
@@ -1005,7 +1418,7 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalSession>
                 Box::new(error),
             )
         })?,
-        effective_plan: serde_json::from_str(&effective_plan_json).map_err(|error| {
+        effective_plan: serde_json::from_value(effective_plan_value.clone()).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(
                 23,
                 rusqlite::types::Type::Text,
@@ -1026,6 +1439,12 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalSession>
         observation_count: row.get(13)?,
         diagnostics: Vec::new(),
         capture_id: row.get(24)?,
+        survey_start_frequency_hz: effective_plan_value
+            .get("startFrequencyHz")
+            .and_then(serde_json::Value::as_u64),
+        survey_end_frequency_hz: effective_plan_value
+            .get("endFrequencyHz")
+            .and_then(serde_json::Value::as_u64),
     })
 }
 
@@ -2150,6 +2569,198 @@ mod tests {
         assert_eq!(session.outcome.as_deref(), Some("interrupted"));
         assert_eq!(session.capture_id.as_deref(), Some("iq-recovered-capture"));
         assert_eq!(reopened.list_lab_captures().unwrap().len(), 1);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn fresh_v12_persists_survey_records_and_reopens_cleanly() {
+        let path = temp_path("v11-survey-persistence");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let plan = SurveyPlan {
+            engine: "rtl_sdr".into(),
+            profile_id: "survey_433".into(),
+            profile_version: 1,
+            start_frequency_hz: 433_000_000,
+            end_frequency_hz: 434_000_000,
+            center_frequencies_hz: vec![433_500_000],
+            sample_rate_hz: 1_024_000,
+            dwell_seconds: 2,
+            fft_size: 1024,
+            detector_version: "fixture-detector".into(),
+            coverage_note: "fixture coverage".into(),
+            passes: 1,
+            estimated_total_seconds: 2,
+            grouping_version: "fixture-grouping".into(),
+            grouping_parameters: "overlap".into(),
+        };
+        store
+            .create_survey_session(
+                "survey-v11",
+                &receiver(),
+                &plan,
+                &serde_json::json!({"fixture": true}),
+                10,
+            )
+            .unwrap();
+        store
+            .insert_survey_window(
+                "survey-v11",
+                &SurveyWindow {
+                    pass_index: 0,
+                    window_index: 0,
+                    center_frequency_hz: 433_500_000,
+                    coverage_start_hz: 433_000_000,
+                    coverage_end_hz: 434_000_000,
+                    started_at_ms: 11,
+                    ended_at_ms: 13,
+                    dwell_seconds: 2,
+                    sample_count: 2048,
+                    actual_bytes: 4096,
+                    status: "complete".into(),
+                    diagnostic: None,
+                },
+            )
+            .unwrap();
+        store
+            .insert_survey_candidate(
+                "survey-v11",
+                &SurveyCandidate {
+                    candidate_id: "candidate-v11".into(),
+                    center_frequency_hz: 433_500_000,
+                    region_start_hz: 433_450_000,
+                    region_end_hz: 433_550_000,
+                    relative_level_db: 12.5,
+                    prominence_db: 7.0,
+                    bin_resolution_hz: 1000.0,
+                    window_indices: vec![0],
+                    explanation: "fixture candidate".into(),
+                    limitations: vec!["fixture data".into()],
+                    measurements: vec![crate::discovery::SurveyMeasurement {
+                        measurement_id: "measurement-v12".into(),
+                        source_candidate_id: "survey-0-0-7".into(),
+                        pass_index: 0,
+                        window_index: 0,
+                        center_frequency_hz: 433_500_000,
+                        region_start_hz: 433_450_000,
+                        region_end_hz: 433_550_000,
+                        relative_level_db: 12.5,
+                        prominence_db: 7.0,
+                        bin_resolution_hz: 1000.0,
+                    }],
+                    observed_passes: vec![0],
+                    within_requested_range: true,
+                },
+            )
+            .unwrap();
+        store
+            .finish_survey_session("survey-v11", "empty", 14, &[])
+            .unwrap();
+        drop(store);
+
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        let window_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM survey_windows WHERE run_id = 'survey-v11'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let candidate_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM survey_candidates WHERE run_id = 'survey-v11'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(window_count, 1);
+        assert_eq!(candidate_count, 1);
+        assert_eq!(
+            reopened
+                .get_session("survey-v11")
+                .unwrap()
+                .unwrap()
+                .session
+                .outcome
+                .as_deref(),
+            Some("empty")
+        );
+        assert_eq!(
+            reopened
+                .get_session("survey-v11")
+                .unwrap()
+                .unwrap()
+                .survey_candidates[0]
+                .measurements
+                .len(),
+            1
+        );
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "integrity_check", |row| row.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        let mut foreign_keys = connection.prepare("PRAGMA foreign_key_check").unwrap();
+        assert!(foreign_keys.query([]).unwrap().next().unwrap().is_none());
+        drop(reopened);
+
+        let second = JournalStore::open_for_test(path.clone()).unwrap();
+        assert_eq!(second.list_sessions().unwrap().len(), 1);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn v11_survey_schema_upgrades_transactionally_to_v12_columns() {
+        let path = temp_path("v11-to-v12-upgrade");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        drop(store);
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch("ALTER TABLE survey_windows DROP COLUMN pass_index; ALTER TABLE survey_candidates DROP COLUMN measurements_json; ALTER TABLE survey_candidates DROP COLUMN observed_passes_json; PRAGMA user_version = 11;")
+            .unwrap();
+        drop(connection);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        let window_column: i64 = connection.query_row("SELECT COUNT(*) FROM pragma_table_info('survey_windows') WHERE name = 'pass_index'", [], |row| row.get(0)).unwrap();
+        let measurement_column: i64 = connection.query_row("SELECT COUNT(*) FROM pragma_table_info('survey_candidates') WHERE name = 'measurements_json'", [], |row| row.get(0)).unwrap();
+        assert_eq!(window_column, 1);
+        assert_eq!(measurement_column, 1);
+        drop(reopened);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn incompatible_v11_survey_schema_rolls_back_without_advancing_version() {
+        let path = temp_path("incompatible-v11-survey");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        drop(store);
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("DROP TABLE survey_windows; CREATE TABLE survey_windows (run_id TEXT PRIMARY KEY); PRAGMA user_version = 11;").unwrap();
+        drop(connection);
+        let error = JournalStore::open_for_test(path.clone()).unwrap_err();
+        assert!(error.contains("survey_windows") && error.contains("incompatible"));
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            11
+        );
+        let pass_column: i64 = connection.query_row("SELECT COUNT(*) FROM pragma_table_info('survey_windows') WHERE name = 'pass_index'", [], |row| row.get(0)).unwrap();
+        assert_eq!(pass_column, 0);
         let _ = fs::remove_file(path);
     }
 }

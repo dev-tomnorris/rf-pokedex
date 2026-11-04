@@ -17,6 +17,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 
 pub const WEATHER_FREQUENCY_HZ: u64 = 162_450_000;
+pub const WEATHER_CHANNELS_HZ: [u64; 7] = [
+    162_400_000,
+    162_425_000,
+    162_450_000,
+    162_475_000,
+    162_500_000,
+    162_525_000,
+    162_550_000,
+];
 pub const WEATHER_AUDIO_RATE_HZ: u64 = 24_000;
 const MAX_DURATION_SECONDS: u64 = 60;
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -27,6 +36,7 @@ const DIAGNOSTIC_BYTES: usize = 8 * 1024;
 pub struct WeatherRadioRequest {
     pub receiver: ReceiverDescriptor,
     pub duration_seconds: Option<u64>,
+    pub frequency_hz: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -256,7 +266,14 @@ pub async fn start_weather_radio(
             ),
         });
     }
-    let plan = WeatherRadioPlan { engine: "rtl-sdr-tools".into(), profile_id: "weather_radio_162450000".into(), profile_version: 1, frequencies_hz: vec![WEATHER_FREQUENCY_HZ], hopping: false, dwell_seconds: None, sample_rate_hz: None, coverage_kind: "fixed".into(), coverage_note: "One configured NOAA frequency is selected for the bounded run; rtl_fm output is configured for 24 kHz demodulated PCM, while the internal RF input sampling rate is not reported by this integration.".into(), mode: "NFM".into(), demodulator: "rtl_fm".into(), audio_backend: "pw-play / PipeWire".into(), audio_format: "signed 16-bit little-endian PCM, mono".into(), audio_rate_hz: WEATHER_AUDIO_RATE_HZ, duration_seconds: duration, provenance_note: "Live receiver audio only; process liveness does not confirm audible reception.".into() };
+    let frequency_hz = request.frequency_hz.unwrap_or(WEATHER_FREQUENCY_HZ);
+    if !WEATHER_CHANNELS_HZ.contains(&frequency_hz) {
+        return Err(WeatherError::InvalidConfiguration {
+            message: "Weather Radio frequency must be one of the seven standard NOAA channels."
+                .into(),
+        });
+    }
+    let plan = WeatherRadioPlan { engine: "rtl-sdr-tools".into(), profile_id: format!("weather_radio_{frequency_hz}"), profile_version: 1, frequencies_hz: vec![frequency_hz], hopping: false, dwell_seconds: None, sample_rate_hz: None, coverage_kind: "fixed".into(), coverage_note: "One configured NOAA frequency is selected for the bounded run; rtl_fm output is configured for 24 kHz demodulated PCM, while the internal RF input sampling rate is not reported by this integration.".into(), mode: "NFM".into(), demodulator: "rtl_fm".into(), audio_backend: "pw-play / PipeWire".into(), audio_format: "signed 16-bit little-endian PCM, mono".into(), audio_rate_hz: WEATHER_AUDIO_RATE_HZ, duration_seconds: duration, provenance_note: "Live receiver audio only; process liveness does not confirm audible reception.".into() };
     let run_id = format!("weather-{}-{}", now_ms(), std::process::id());
     let started_at = Instant::now();
     let (stop_rx, cancel, lease) = state.reserve(run_id.clone(), started_at)?;
@@ -271,7 +288,7 @@ pub async fn start_weather_radio(
         "rtl_fm + pw-play",
         &request.receiver,
         now_ms() as i64,
-        WEATHER_FREQUENCY_HZ,
+        frequency_hz,
         duration,
         &requested,
         &serde_json::to_value(&plan).unwrap(),

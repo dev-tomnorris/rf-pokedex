@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ReceiverDescriptor } from "./receiverDiscovery";
 
 export const WEATHER_FREQUENCY_HZ = 162_450_000;
+export const WEATHER_CHANNELS_HZ = [162_400_000, 162_425_000, 162_450_000, 162_475_000, 162_500_000, 162_525_000, 162_550_000] as const;
 
 export interface WeatherRadioPlan {
   engine: "rtl-sdr-tools";
@@ -20,6 +21,10 @@ export interface WeatherRadioPlan {
   audioRateHz: number;
   durationSeconds: number;
   provenanceNote: string;
+}
+
+export function weatherChannelLabel(frequencyHz: number): string {
+  return `${(frequencyHz / 1_000_000).toFixed(3)} MHz`;
 }
 
 export type WeatherEvent =
@@ -47,10 +52,10 @@ export function parseWeatherEvent(value: unknown): WeatherEvent | null {
   return value as WeatherEvent;
 }
 
-export async function startWeatherRadio(receiver: ReceiverDescriptor, durationSeconds: number | undefined, onEvent: (event: WeatherEvent) => void): Promise<string> {
+export async function startWeatherRadio(receiver: ReceiverDescriptor, durationSeconds: number | undefined, onEvent: (event: WeatherEvent) => void, frequencyHz = WEATHER_FREQUENCY_HZ): Promise<string> {
   const channel = new Channel<WeatherEvent>();
   channel.onmessage = (message) => { const event = parseWeatherEvent(message); if (event) onEvent(event); };
-  return invoke("start_weather_radio", { request: { receiver, durationSeconds }, channel });
+  return invoke("start_weather_radio", { request: { receiver, durationSeconds, frequencyHz }, channel });
 }
 
 export function stopWeatherRadio(): Promise<void> { return invoke("stop_weather_radio"); }

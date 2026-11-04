@@ -5,7 +5,7 @@
 **Stack:** Tauri 2 + Rust + React + TypeScript; SQLite Journal/Collection already implemented.
 **Delivery:** Bounded tasks through OpenCode, independently reviewed and human-gated commits.
 
-**Sequencing decision (2026-10-31):** Keep Task 005 unchanged while implementation is in progress. Task 006 delivered a real NOAA Weather Radio listening experience, and **Task 007 is the offline Spectrum Laboratory**. Tasks 008–012 and the seven ML/AI research goals are unchanged.
+**Sequencing decision (2026-11-02):** Task 006 delivered a real NOAA Weather Radio listening experience, Task 007 established the offline Spectrum Laboratory, Task 007B added native I/Q capture with hardware acceptance on the silver Nooelec SMArt XTR v5, and Task 007C added hardware-accepted bounded discovery. Tasks 008–012 and all seven ML/AI research goals remain unchanged.
 
 > **North star:** RF Pokédex is an **evidence-first RF discovery and experimentation platform** that combines approachable guided exploration, genuine manual controls, reproducible signal investigation, a curated scientific journal/collection and progressively validated ML/AI capabilities. It is **not** just a prettier SDR++ or SatDump viewer.
 
@@ -46,10 +46,10 @@ Modes determine **which engine and interpretation** is suitable; frequency alone
 | Guided mode | Tuning/coverage behavior | Engine | Availability |
 |---|---|---|---|
 | **Wireless Sensors** | Explicit 433.92 MHz, 315 MHz; optional sequential frequency hopping with dwell and gaps | `rtl_433` | Task 005 profiles implemented; no blanket spectrum survey |
-| **NOAA Weather Radio** | Select/listen to one known channel with NFM demodulation; broader survey later | `rtl_fm` plus PipeWire | **Task 006 implemented and hardware-accepted** at 162.450 MHz; seven-channel survey remains future work |
-| **FM Broadcast** | Survey candidate stations across 88–108 MHz, tune, demodulate WFM audio | Future broadcast-FM receiver/audio | Planned separate mode; no task fixed |
+| **NOAA Weather Radio** | Select/listen to one known channel with NFM demodulation; bounded measured survey of a supported neighborhood | `rtl_fm` plus PipeWire; native `rtl_sdr` survey | **Task 006 implemented and hardware-accepted** at 162.450 MHz; Task 007C adds bounded discovery, not seven-channel continuous monitoring |
+| **FM Broadcast** | Survey candidate stations across a bounded range, then tune and eventually demodulate WFM audio | Native `rtl_sdr` survey; future broadcast-FM receiver/audio | Task 007C guided survey implemented; broadcast audio remains planned |
 | **Weather Satellites** | Choose satellite, frequency, predicted pass and pipeline; focused reception rather than blind sweep | SatDump | Tasks 008–010; live milestone depends on antenna/suitable pass |
-| **Unknown Signals** | Sweep specified windows and save actual measured spectral activity, perhaps selected I/Q | Native acquisition + DSP | Task 007/offline analysis and later live-acquisition work; **not** possible from `rtl_433` JSON alone |
+| **Unknown Signals** | Sweep specified windows and save actual measured spectral activity, perhaps selected I/Q | Native acquisition + DSP | Task 007C implements a small bounded survey; broader live acquisition remains future work; **not** possible from `rtl_433` JSON alone |
 | **Manual Explore** | User-controlled center frequency plus compatible processing mode/settings | Mode-specific supported engine | Introduce concept/advanced controls in Task 005; broaden with later engines |
 | **Radiosondes / HF / others** | Decoder- and hardware-specific | Verified future adapters/upconverter | Later, based on useful evidence and prerequisites |
 
@@ -67,7 +67,9 @@ Modes determine **which engine and interpretation** is suitable; frequency alone
 
 This baseline derives from the completed Task 001–004B reports and UI validation. A passing build or test is not proof of all future reception modes.
 
-**Task 005 implementation status:** The current uncommitted implementation adds the three validated Wireless Sensor profiles, bounded duration/dwell/sample-rate settings, backend-owned effective plans, and Journal metadata for configured frequency schedules and coverage limitations. Independent Rust validation and human review remain required before treating the milestone as committed.
+**Task 005 implementation status:** The three validated Wireless Sensor profiles, bounded duration/dwell/sample-rate settings, backend-owned effective plans, and Journal metadata are implemented and remain a separate review boundary.
+
+**Task 007B status:** **Complete and hardware-accepted.** Native `rtl_sdr` `cu8` capture, receiver identity revalidation, exclusive ownership, bounded process supervision, durable Journal linkage, and Laboratory handoff were accepted with the silver Nooelec SMArt XTR v5. This does not imply continuous monitoring or signal identity.
 
 ## 5. Next bounded task roadmap (005–012) — NOAA listening first
 
@@ -80,19 +82,34 @@ Milestones are ordered by **first useful field experience and then scientific ca
 | **005 — Exploration Profiles** | Guided Wireless Sensors choice; verified 433.92/315 MHz presets; supported advanced controls; honest sequential hopping/dwell and effective settings in Journal | Existing `rtl_433` Rust manager and SQLite | Reproducible tests for validation/profile-to-CLI mapping, hop coverage, safe changes; hardware test optional depending on antenna. **No generic sweep, NOAA audio, SatDump or ML** |
 | **006 — NOAA Weather Radio (first audible field expedition)** | Select Weather Radio, tune **162.450 MHz** on the validated XTR receiver, hear genuine NOAA NFM audio within a controlled RF Pokédex expedition, stop cleanly and inspect saved Journal metadata | Verified local NFM demodulation + audio path; receiver ownership/supervision and SQLite contracts from 005 | **Hardware gate passed:** audible live radio under RF Pokédex control, explicit settings, clean Stop and persisted outcome. No simulated success, generic channel sweep, EAS/SAME decoder or `rtl_433` misuse |
 | **007 — Spectrum Laboratory (offline foundation)** | Import compatible I/Q recordings, display **measured** FFT and waterfall, compare features, bookmark captures | Files with known I/Q format and metadata; deterministic DSP | Known-tone FFT-bin tests, correct units/normalization, replay and resource bounds; first reusable capture evidence for future ML. **Not a live SDR++ replacement** |
+| **007B — Native I/Q Capture** | Capture a bounded native I/Q recording from the selected receiver and open it in Laboratory | Verified `rtl_sdr` `cu8`, exclusive ownership, Journal and immutable Laboratory artifact | **Hardware gate passed** on the silver Nooelec SMArt XTR v5; no automatic identity or Collection entry |
+| **007C — Explore Discovery** | Explore a small guided or manual band, see measured activity and coverage gaps, select a candidate, capture its I/Q and continue in Laboratory | Sequential bounded `rtl_sdr` windows, documented FFT/energy detector, typed survey expedition persistence | **Implemented and hardware-accepted** on the silver Nooelec SMArt XTR v5. Human learning remains primary: a user finds genuinely measured activity, understands what was and was not observed, completes capture, and reopens the evidence. Manual range control remains first-class; no decoder, calibration or identity claims |
+| **007D — Research Notebook and Curated Signal Specimens** | Turn survey/capture evidence into user-curated investigations, notes and unidentified specimens | Evidence-linked notebook, authentic I/Q references, survey provenance and review state | Human-curated unidentified specimens may enter Collection only with authentic supporting evidence; no automatic peak-to-Collection promotion |
 | **008 — SatDump Artifact Import** | Browse authentic satellite products and incomplete pass histories | Real SatDump output examples / versions | Offline import works with verified formats, products remain authentic; no live image claim |
 | **009 — Headless SatDump Offline Processing** | Choose a supported recording/pipeline from RF Pokédex and run SatDump CLI under supervision | Installed SatDump CLI, documented pipelines and inputs | Outputs/logs trace to exact version/command/input; failure/stop/recovery tests |
 | **010 — Live Orbital Expeditions** | Choose pass/downlink/receiver and supervise live SatDump processing; compare passes | Suitable SDR, verified pass predictions and antenna | Receiver ownership and live product provenance; failed attempts reviewable. QFH helps actual 137 MHz capture; not a prerequisite for 008–009 |
 | **011 — ML Dataset & Experiments** | Label recordings, extract reproducible features, compare threshold/statistical baselines to ML experiments | Artifact catalog, I/Q and metadata, held-out validation harness | Explain splits, errors and actual utility; no model shipped based only on synthetic accuracy |
 | **012 — First ML-Assisted Discovery** | Release one useful measured ML capability (choice backed by evidence) | Validated experiment and evaluation | Better than baseline on meaningful metric, uncertainty and provenance displayed; no automatic identity claims |
 
-Task 007's offline foundation is implemented and hardware-accepted: the current release supports the bounded SigMF `cu8`/`cf32_le` subset and explicitly configured raw IQ, with Rust FFT/waterfall analysis and a persistent Laboratory catalog. An authentic 1-second Nooelec SMArt XTR v5 `cu8` capture at 1,024,000 samples/second was imported and analyzed; the measured +100,000 Hz peak was consistent with its declared 162.350 MHz tuned center.
+Task 007's offline foundation is implemented and hardware-accepted: the current release supports the bounded SigMF `cu8`/`cf32_le` subset and explicitly configured raw IQ, with Rust FFT/waterfall analysis and a persistent Laboratory catalog. An authentic 1-second Nooelec SMArt XTR v5 `cu8` capture at 1,024,000 samples/second was imported and analyzed; the measured +100,000 Hz peak was consistent with its declared 162.350 MHz tuned center. Task 007C extends this loop with bounded sequential survey windows without implying that untuned frequencies were continuously observed.
 
 **Task 006 experience contract:** Its first win is **press Listen and hear a real broadcast**, not merely selecting 162.450 MHz or launching an idle demodulator. Start with a **single known channel**; automatic evaluation of all seven channels and supported alert decoding are follow-ups. Show receiver identity, tuned frequency, NFM mode, effective backend, elapsed time, stop state, audio status and diagnostic limits. Persist settings/outcome in Journal but do not invent a sensor-style JSON observation or claim the voice is decoded as structured data. If receiver is held by SDR++ or another process, report busy and let the user release it. Verify exact installed tools/CLI and packaging before selecting a technical approach; Task 006 should not assume SDR++ itself has a stable headless audio API. See [TASK_006_NOAA_WEATHER_RADIO.md](../tasks/TASK_006_NOAA_WEATHER_RADIO.md).
 
 **Task 007 experience contract:** Import a *real or explicitly synthetic-labeled* known-format I/Q file, show mathematically validated spectrum/waterfall and reproducible measurements, and lay foundations for the seven ML/AI objectives. The lab does not need a live receiver on day one. **Task 007B** adds a bounded native `rtl_sdr` `cu8` recorder and Journal-to-Laboratory handoff without replacing later Research Notebook or SatDump milestones.
 
 **Additional backlog beyond these tasks:** NOAA channel-selection/scan refinements, voluntary audio recording and potential SAME-alert decoding (each distinct), FM broadcast mode, radiosonde/weather-balloon tracking, Ham It Up HF offset profiles, richer manual tuning, live native spectrum, pass planning, backed-up collection, exploratory missions, Research Notebook, SatDump integration and an optional local AI Field Guide. The **seven ML/AI targets are all committed research directions**, not a promise to cram all of them into Task 012.
+
+### Task 007C design gate before coding
+
+- Guided small-range FM and weather-radio surveys and manual bounded ranges use one shared backend contract; manual controls are never a hidden debug path.
+- Every survey stores actual tuning windows, dwell, sample count, measured interval, gaps, receiver identity, acquisition settings, detector/window/FFT version and limitations.
+- Candidate levels are relative, uncalibrated spectral evidence. The UI must say that a candidate is measured activity, not a station, device, modulation or protocol.
+- Survey limits are backend-enforced for windows, samples, duration, memory and disk. Cancellation, process failure and ownership conflicts are durable truthful outcomes.
+- A selected candidate can prefill the existing native I/Q capture flow. Surveying does not automatically create a Collection discovery.
+- Empty/no-activity and partial-coverage results are useful outcomes and must be visibly distinct from failure.
+- Acceptance is a learning test: the operator can explain what was measured, what was missed, why the next capture is useful, and reopen the evidence after restart.
+
+The full bounded implementation specification is [TASK_007C_EXPLORE_DISCOVERY.md](../tasks/TASK_007C_EXPLORE_DISCOVERY.md).
 
 ### Task 005 design gate before coding
 

@@ -1,3 +1,4 @@
+mod discovery;
 mod iq_capture;
 mod live_rtl433;
 mod receiver_discovery;
@@ -42,6 +43,13 @@ pub fn run() {
                     .inner()
                     .clone(),
             ));
+            let survey_journal = app.state::<storage::JournalStore>().inner().clone();
+            app.manage(discovery::SurveyManager::with_storage_and_ownership(
+                survey_journal,
+                app.state::<receiver_ownership::ReceiverOwnership>()
+                    .inner()
+                    .clone(),
+            ));
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -69,6 +77,8 @@ pub fn run() {
             weather_radio::get_weather_radio_status,
             iq_capture::start_iq_capture,
             iq_capture::stop_iq_capture,
+            discovery::start_discovery_survey,
+            discovery::stop_discovery_survey,
             storage::list_journal_sessions,
             storage::get_journal_session,
             storage::list_discoveries,
@@ -91,6 +101,7 @@ pub fn run() {
             weather_radio::shutdown(&app.state::<weather_radio::WeatherRadioManager>());
             live_rtl433::shutdown(&app.state::<live_rtl433::DecoderManager>());
             iq_capture::shutdown(&app.state::<iq_capture::IqCaptureManager>());
+            discovery::shutdown(&app.state::<discovery::SurveyManager>());
         }
     });
 }
