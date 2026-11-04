@@ -1,6 +1,6 @@
 # Task 007D-B — Guided Research and Learning
 
-**Status:** B1 complete and human-accepted on Omarchy. B2/B3 remain proposed and unimplemented.
+**Status:** B1 and B2.1 complete and human-accepted on Omarchy. B2.2/B2.3 and B3 remain upcoming.
 
 **Depends on:** accepted Task 007D-A, Task 007C bounded discovery, Task 007B
 native I/Q capture, Task 007 Laboratory, and the existing SQLite Journal and
@@ -29,7 +29,8 @@ backend, a classifier, an LLM, or a general experiment scheduler.
 The accepted 007D-A implementation provides:
 
 - `investigations`, timestamped `research_entries`, and typed
-  `investigation_evidence` links in SQLite schema v13.
+  `investigation_evidence` links in SQLite schema v13, extended by B2.1's
+  non-destructive schema v14 experiment tables.
 - Authentic source references for Journal sessions, live decoder observations,
   live survey candidates, and verified non-synthetic Laboratory captures.
 - Versioned deterministic `field-guide-2` cards with measured, may-suggest,
@@ -39,9 +40,11 @@ The accepted 007D-A implementation provides:
 - Exact source navigation to Journal, Explore survey evidence, and Laboratory.
 
 The B1 summary now synthesizes linked measurements into one investigation view.
-The task does not yet persist guided experiment plans or results, compare new
-evidence sets through a durable experiment workflow, or show a specimen's
-complete research history; those remain B2/B3 work.
+B2.1 adds durable reviewed experiment plans, explicit lifecycle history and
+user-reported outcomes inside the investigation view. It does not execute an
+acquisition, attach a newly produced output, compare evidence sets, rank
+recommendations, or show a specimen's complete research history; those remain
+B2.2/B2.3 and B3 work.
 
 ## B1 completion
 
@@ -59,6 +62,50 @@ on Omarchy. The existing 433.92 MHz repeated-survey pattern remains supported
 as an unidentified, bounded investigation; no transmitter, station, protocol,
 modulation or continuous-transmission claim is made. No schema migration was
 required; existing v13 records and source links remain unchanged.
+
+## B2.1 completion — durable guided experiment planning
+
+B2.1 was implemented and human-accepted on Omarchy. From an existing
+investigation, the user can review an application suggestion or create a manual
+plan, edit the question, purpose, proposed method, expected observations,
+limitations, notes and planned settings, then save the plan for later review.
+The interface shows existing related plans so repeated work is visible without
+introducing a recommendation-ranking engine.
+
+SQLite schema v14 adds these normalized tables:
+
+- `research_experiments`: investigation link, reviewed template/version,
+  question and plan text, planned settings, lifecycle status and timestamps.
+- `experiment_evidence`: role-based references to allowlisted authentic source
+  IDs; raw recordings and source facts are not copied.
+- `experiment_history`: append-only status and review events with timestamps.
+- `experiment_outcomes`: user-reported outcome text and explicit evidence state.
+
+The supported B2.1 lifecycle is `planned` → `in_progress` → one of
+`completed`, `inconclusive`, `canceled` or `failed`; a planned experiment may
+also be canceled. A completed status is not a measurement and does not prove
+that the intended RF signal was observed. Authentic measurements remain in
+their existing Journal, survey or verified Laboratory records. Synthetic
+fixtures are ineligible as experiment evidence.
+
+The v14 migration preserves existing investigations, entries, evidence,
+Journal history, captures and Collection specimens. It validates compatible
+experiment tables when a historical database has a stale version marker,
+rejects partial/incompatible schemas, checks foreign-key/integrity state and
+advances the version only after successful validation. Failed migration work
+remains transactional.
+
+## B2.2/B2.3 upcoming work
+
+The following are deliberately not part of B2.1 and remain upcoming:
+
+- user-controlled handoffs into Explore, native I/Q capture and Laboratory;
+- effective acquisition settings, receiver ownership outcomes and authentic
+  output attachment;
+- context-aware recommendation suppression/prioritization after repeated
+  attempts; and
+- bounded before/after evidence comparisons with explicit comparable fields and
+  no physical-transmitter identity inference.
 
 ## Scope and non-goals
 
@@ -579,7 +626,7 @@ records or establish signal identity.
 
 - Existing Tauri commands and React navigation to Explore and Laboratory.
 - Existing Rust receiver ownership and bounded survey/capture contracts.
-- SQLite schema v13, source validation, stable evidence IDs, and migration
+- SQLite schema v13/v14, source validation, stable evidence IDs, and migration
   integrity checks.
 - Laboratory analysis metadata and parameter-correction audit records.
 - Existing field-guide-2 rules and RF glossary wording.
@@ -590,8 +637,10 @@ records or establish signal identity.
    limitation handling, with no experiment persistence yet.
 2. B3 specimen detail/history projection using the B1 summary and existing
    source links.
-3. B2 reviewed experiment templates and durable handoff/outcome records.
-4. B2 derived before/after comparison and attachment flow.
+3. B2.1 reviewed experiment templates, durable plans and user-reported
+   lifecycle outcomes.
+4. B2.2/B2.3 handoffs, authentic output attachment and derived before/after
+   comparison.
 
 This order produces learning value before adding acquisition lifecycle risk and
 lets the human reviewer validate the explanation vocabulary against both
@@ -660,15 +709,15 @@ historical investigations first.
 ## Review gate
 
 B1's claim vocabulary, deterministic summary semantics, migration impact and
-historical acceptance flows were reviewed and accepted on Omarchy. Before B2
-implementation, human review must separately approve its claim vocabulary,
-comparison semantics, initial template catalog, migration shape and user-
-controlled handoff into existing bounded workflows.
+historical acceptance flows were reviewed and accepted on Omarchy. B2.1's
+claim vocabulary, initial template catalog, v14 migration shape and
+user-authored lifecycle were separately validated and accepted on Omarchy.
+B2.2/B2.3 still require their own review gate for controlled handoffs,
+comparison semantics and authentic output attachment.
 
-## Remaining B2 work
+## Remaining B2.2/B2.3 work
 
-B2 is not implemented by this milestone. Its next bounded design and
-implementation work must address:
+B2.1 is complete. The next bounded design and implementation work must address:
 
 - context-aware experiment prioritization based on the current evidence and
   unresolved question, rather than a static list that treats every suggestion
@@ -676,14 +725,13 @@ implementation work must address:
 - suppressing or explaining recommendations for experiments already completed,
   including repeat attempts whose outcome was empty, partial, failed or
   inconclusive;
-- durable experiment plans, requested/effective settings, lifecycle outcomes,
-  ownership conflicts, limitations and explicit user attachment of authentic
-  outputs; and
+- requested/effective settings, ownership conflicts, limitations and explicit
+  user attachment of authentic outputs;
 - comparison of new measurements with earlier evidence using only comparable
   stored fields, while explicitly avoiding any implication that the records
   came from the same physical transmitter.
 
-B2 must continue to use the existing bounded Explore, native I/Q capture and
-Laboratory workflows. It must not add automatic acquisition, identity,
-confidence scoring, or conclusions. B3 Collection progression remains deferred
-until that B2 boundary is separately reviewed.
+B2.2/B2.3 must continue to use the existing bounded Explore, native I/Q capture
+and Laboratory workflows. They must not add automatic acquisition, identity,
+confidence scoring, or conclusions. B3 Collection progression remains
+deferred until that boundary is separately reviewed.

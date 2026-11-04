@@ -1409,6 +1409,30 @@ button:focus-visible {
   }
 }
 
+.experiments-section { margin-top: 18px; }
+.experiment-suggestion, .experiment-card { border: 1px solid #2d3b3d; background: #151d20; border-radius: 12px; padding: 16px; margin-top: 12px; }
+.experiment-suggestion { display: flex; justify-content: space-between; gap: 18px; align-items: center; }
+.experiment-suggestion strong, .experiment-card-header strong { display: block; margin-top: 6px; }
+.experiment-suggestion p, .experiment-suggestion small, .experiment-card p { color: #b5c1bc; line-height: 1.55; }
+.claim-label { display: inline-block; font-size: .68rem; letter-spacing: .1em; font-weight: 700; }
+.derived-label { color: #d6b86a; }
+.human-label { color: #86c6b0; }
+.experiment-card-header { display: flex; justify-content: space-between; gap: 16px; }
+.experiment-card-header code { color: #72827f; font-size: .72rem; }
+.experiment-status { display: inline-block; border: 1px solid #64736e; border-radius: 999px; padding: 3px 8px; font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; }
+.status-planned { color: #e7c875; }
+.status-in_progress { color: #8fd0be; }
+.status-completed { color: #a9d8a6; }
+.status-inconclusive, .status-canceled { color: #c8c0a0; }
+.status-failed { color: #e49a92; }
+.experiment-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.experiment-outcome { border-left: 3px solid #86c6b0; padding: 10px 14px; background: #11191b; }
+.experiment-history { color: #9eaca7; padding-left: 20px; line-height: 1.7; }
+.warning-callout { border: 1px solid #8b7137; background: #211d12; color: #e9d69c; padding: 12px; border-radius: 8px; }
+@media (max-width: 620px) {
+  .experiment-suggestion, .experiment-card-header { align-items: stretch; flex-direction: column; }
+}
+
 .discovery-panel .notice {
   margin-top: 18px;
 }

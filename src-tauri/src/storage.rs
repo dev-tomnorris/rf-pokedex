@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-const SCHEMA_VERSION: i32 = 13;
+const SCHEMA_VERSION: i32 = 14;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -243,6 +243,59 @@ pub struct ResearchSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExperimentEvidence {
+    pub role: String,
+    pub source_type: String,
+    pub source_id: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExperimentHistory {
+    pub history_id: i64,
+    pub event_type: String,
+    pub from_status: Option<String>,
+    pub to_status: Option<String>,
+    pub note: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExperimentOutcome {
+    pub outcome_id: String,
+    pub summary: String,
+    pub evidence_state: String,
+    pub recorded_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchExperiment {
+    pub experiment_id: String,
+    pub investigation_id: String,
+    pub template_id: Option<String>,
+    pub template_version: Option<i64>,
+    pub question: String,
+    pub purpose: String,
+    pub method: String,
+    pub expected_observations: String,
+    pub limitations: String,
+    pub notes: String,
+    pub planned_settings: serde_json::Value,
+    pub status: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub started_at_ms: Option<i64>,
+    pub ended_at_ms: Option<i64>,
+    pub evidence: Vec<ExperimentEvidence>,
+    pub history: Vec<ExperimentHistory>,
+    pub outcome: Option<ExperimentOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InvestigationDetail {
     pub investigation: Investigation,
     pub entries: Vec<ResearchEntry>,
@@ -250,6 +303,7 @@ pub struct InvestigationDetail {
     pub field_guide_version: String,
     pub field_guide: Vec<FieldGuideCard>,
     pub research_summary: ResearchSummary,
+    pub experiments: Vec<ResearchExperiment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -814,7 +868,124 @@ impl JournalStore {
             let evidence = ids.iter().map(|(source_type, source_id)| load_evidence(connection, source_type, source_id)).collect::<Result<Vec<_>, _>>()?;
             let field_guide = build_field_guide(&evidence);
             let research_summary = build_research_summary(&evidence);
-            Ok(Some(InvestigationDetail { investigation, entries, evidence, field_guide, field_guide_version: "field-guide-2".into(), research_summary }))
+            let experiments = self.load_experiments(connection, investigation_id)?;
+            Ok(Some(InvestigationDetail { investigation, entries, evidence, field_guide, field_guide_version: "field-guide-2".into(), research_summary, experiments }))
+        })
+    }
+
+    fn load_experiments(
+        &self,
+        connection: &Connection,
+        investigation_id: &str,
+    ) -> Result<Vec<ResearchExperiment>, String> {
+        let mut statement = connection.prepare("SELECT experiment_id,investigation_id,template_id,template_version,question,purpose,method,expected_observations,limitations,notes,planned_settings_json,status,created_at_ms,updated_at_ms,started_at_ms,ended_at_ms FROM research_experiments WHERE investigation_id=?1 ORDER BY created_at_ms DESC").map_err(db_error)?;
+        let rows = statement
+            .query_map(params![investigation_id], |row| {
+                Ok(ResearchExperiment {
+                    experiment_id: row.get(0)?,
+                    investigation_id: row.get(1)?,
+                    template_id: row.get(2)?,
+                    template_version: row.get(3)?,
+                    question: row.get(4)?,
+                    purpose: row.get(5)?,
+                    method: row.get(6)?,
+                    expected_observations: row.get(7)?,
+                    limitations: row.get(8)?,
+                    notes: row.get(9)?,
+                    planned_settings: serde_json::from_str(&row.get::<_, String>(10)?)
+                        .unwrap_or(serde_json::Value::Object(Default::default())),
+                    status: row.get(11)?,
+                    created_at_ms: row.get(12)?,
+                    updated_at_ms: row.get(13)?,
+                    started_at_ms: row.get(14)?,
+                    ended_at_ms: row.get(15)?,
+                    evidence: Vec::new(),
+                    history: Vec::new(),
+                    outcome: None,
+                })
+            })
+            .map_err(db_error)?;
+        let mut experiments = rows
+            .map(|row| row.map_err(db_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        for experiment in &mut experiments {
+            let mut evidence = connection.prepare("SELECT role,source_type,source_id FROM experiment_evidence WHERE experiment_id=?1 ORDER BY source_type,source_id").map_err(db_error)?;
+            experiment.evidence = evidence
+                .query_map(params![experiment.experiment_id.as_str()], |row| {
+                    let source_type: String = row.get(1)?;
+                    let source_id: String = row.get(2)?;
+                    Ok(ExperimentEvidence {
+                        role: row.get(0)?,
+                        available: source_is_available(connection, &source_type, &source_id)
+                            .unwrap_or(false),
+                        source_type,
+                        source_id,
+                    })
+                })
+                .map_err(db_error)?
+                .map(|row| row.map_err(db_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut history = connection.prepare("SELECT history_id,event_type,from_status,to_status,note,created_at_ms FROM experiment_history WHERE experiment_id=?1 ORDER BY history_id").map_err(db_error)?;
+            experiment.history = history
+                .query_map(params![experiment.experiment_id.as_str()], |row| {
+                    Ok(ExperimentHistory {
+                        history_id: row.get(0)?,
+                        event_type: row.get(1)?,
+                        from_status: row.get(2)?,
+                        to_status: row.get(3)?,
+                        note: row.get(4)?,
+                        created_at_ms: row.get(5)?,
+                    })
+                })
+                .map_err(db_error)?
+                .map(|row| row.map_err(db_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            experiment.outcome = connection.query_row("SELECT outcome_id,summary,evidence_state,recorded_at_ms FROM experiment_outcomes WHERE experiment_id=?1 ORDER BY recorded_at_ms DESC LIMIT 1", params![experiment.experiment_id.as_str()], |row| Ok(ExperimentOutcome { outcome_id: row.get(0)?, summary: row.get(1)?, evidence_state: row.get(2)?, recorded_at_ms: row.get(3)? })).optional().map_err(db_error)?;
+        }
+        Ok(experiments)
+    }
+
+    pub fn create_experiment(
+        &self,
+        investigation_id: &str,
+        request: &CreateExperimentRequest,
+    ) -> Result<String, String> {
+        validate_experiment_request(request)?;
+        let experiment_id = format!("experiment-{}-{}", now_ms(), unique_suffix());
+        let now = now_ms();
+        let settings = serde_json::to_string(&request.planned_settings)
+            .map_err(|error| format!("could not encode planned settings: {error}"))?;
+        self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            let exists: Option<String> = transaction.query_row("SELECT investigation_id FROM investigations WHERE investigation_id=?1", params![investigation_id], |row| row.get(0)).optional().map_err(db_error)?;
+            if exists.is_none() { return Err("investigation was not found".into()); }
+            transaction.execute("INSERT INTO research_experiments(experiment_id,investigation_id,template_id,template_version,question,purpose,method,expected_observations,limitations,notes,planned_settings_json,status,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'planned',?12,?12)", params![experiment_id, investigation_id, request.template_id, request.template_version, request.question.trim(), request.purpose.trim(), request.method.trim(), request.expected_observations.trim(), request.limitations.trim(), request.notes.trim(), settings, now]).map_err(db_error)?;
+            transaction.execute("INSERT INTO experiment_history(experiment_id,event_type,to_status,note,created_at_ms) VALUES(?1,'created','planned',?2,?3)", params![experiment_id, request.template_id.as_deref().map(|id| format!("Template suggestion: {id}")), now]).map_err(db_error)?;
+            for item in &request.evidence { link_experiment_evidence(&transaction, &experiment_id, item, "motivation")?; }
+            transaction.commit().map_err(db_error)?;
+            Ok(experiment_id)
+        })
+    }
+
+    pub fn record_experiment_outcome(
+        &self,
+        experiment_id: &str,
+        request: &RecordExperimentOutcomeRequest,
+    ) -> Result<(), String> {
+        validate_outcome_request(request)?;
+        self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            let current: Option<String> = transaction.query_row("SELECT status FROM research_experiments WHERE experiment_id=?1", params![experiment_id], |row| row.get(0)).optional().map_err(db_error)?;
+            let Some(current) = current else { return Err("experiment was not found".into()); };
+            if !valid_experiment_transition(&current, &request.status) { return Err(format!("cannot move experiment from {current} to {}", request.status)); }
+            let now = now_ms();
+            let ended = matches!(request.status.as_str(), "completed" | "inconclusive" | "canceled" | "failed");
+            transaction.execute("UPDATE research_experiments SET status=?2,updated_at_ms=?3,started_at_ms=CASE WHEN ?2='in_progress' AND started_at_ms IS NULL THEN ?3 ELSE started_at_ms END,ended_at_ms=CASE WHEN ?4 THEN ?3 ELSE ended_at_ms END WHERE experiment_id=?1", params![experiment_id, request.status, now, ended]).map_err(db_error)?;
+            transaction.execute("INSERT INTO experiment_history(experiment_id,event_type,from_status,to_status,note,created_at_ms) VALUES(?1,'status_changed',?2,?3,?4,?5)", params![experiment_id, current, request.status, request.summary.trim(), now]).map_err(db_error)?;
+            let outcome_id = format!("outcome-{}-{}", now, unique_suffix());
+            transaction.execute("INSERT INTO experiment_outcomes(outcome_id,experiment_id,summary,evidence_state,recorded_at_ms) VALUES(?1,?2,?3,?4,?5)", params![outcome_id, experiment_id, request.summary.trim(), request.evidence_state, now]).map_err(db_error)?;
+            for item in &request.evidence { link_experiment_evidence(&transaction, experiment_id, item, "output")?; }
+            transaction.commit().map_err(db_error)
         })
     }
 
@@ -1021,6 +1192,38 @@ pub struct CreateResearchEntryRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CreateExperimentRequest {
+    pub template_id: Option<String>,
+    pub template_version: Option<i64>,
+    pub question: String,
+    pub purpose: String,
+    pub method: String,
+    pub expected_observations: String,
+    pub limitations: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default = "empty_json_object")]
+    pub planned_settings: serde_json::Value,
+    #[serde(default)]
+    pub evidence: Vec<EvidenceInput>,
+}
+
+fn empty_json_object() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordExperimentOutcomeRequest {
+    pub status: String,
+    pub summary: String,
+    pub evidence_state: String,
+    #[serde(default)]
+    pub evidence: Vec<EvidenceInput>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateSpecimenRequest {
     pub name: String,
     pub identity_status: String,
@@ -1048,6 +1251,117 @@ fn validate_investigation(request: &CreateInvestigationRequest) -> Result<(), St
             return Err("frequency range is invalid".into());
         }
     }
+    Ok(())
+}
+
+fn validate_experiment_request(request: &CreateExperimentRequest) -> Result<(), String> {
+    if let Some(template_id) = &request.template_id {
+        if !matches!(
+            template_id.as_str(),
+            "repeat-bounded-survey"
+                | "overlapping-window-survey"
+                | "focused-iq-capture"
+                | "laboratory-replay"
+                | "before-after-review"
+                | "manual"
+        ) {
+            return Err("unsupported experiment template".into());
+        }
+        if request.template_version != Some(1) {
+            return Err("supported experiment templates require version 1".into());
+        }
+    } else if request.template_version.is_some() {
+        return Err("an experiment template version requires a template".into());
+    }
+    if !request.planned_settings.is_object() {
+        return Err("planned settings must be an object".into());
+    }
+    for (label, value, limit) in [
+        ("question", &request.question, 2000),
+        ("purpose", &request.purpose, 4000),
+        ("method", &request.method, 4000),
+        (
+            "expected observations",
+            &request.expected_observations,
+            4000,
+        ),
+        ("limitations", &request.limitations, 4000),
+    ] {
+        if value.trim().is_empty() || value.len() > limit {
+            return Err(format!(
+                "experiment {label} must be between 1 and {limit} characters"
+            ));
+        }
+    }
+    if request.notes.len() > 4000 {
+        return Err("experiment notes must be at most 4000 characters".into());
+    }
+    Ok(())
+}
+
+fn validate_outcome_request(request: &RecordExperimentOutcomeRequest) -> Result<(), String> {
+    if !matches!(
+        request.status.as_str(),
+        "in_progress" | "completed" | "inconclusive" | "canceled" | "failed"
+    ) {
+        return Err("unsupported experiment status".into());
+    }
+    if request.summary.trim().is_empty() || request.summary.len() > 8000 {
+        return Err("experiment outcome must be between 1 and 8000 characters".into());
+    }
+    if !matches!(
+        request.evidence_state.as_str(),
+        "none" | "authentic_reference" | "not_verified"
+    ) {
+        return Err("unsupported experiment evidence state".into());
+    }
+    Ok(())
+}
+
+fn valid_experiment_transition(from: &str, to: &str) -> bool {
+    matches!(
+        (from, to),
+        ("planned", "in_progress" | "canceled")
+            | (
+                "in_progress",
+                "completed" | "inconclusive" | "canceled" | "failed"
+            )
+    )
+}
+
+fn source_is_available(
+    connection: &Connection,
+    source_type: &str,
+    source_id: &str,
+) -> Result<bool, String> {
+    Ok(match source_type {
+        "journal_session" => connection.query_row("SELECT COUNT(*) FROM sessions WHERE run_id=?1", params![source_id], |r| r.get::<_, i64>(0)).map_err(db_error)? == 1,
+        "observation" => connection.query_row("SELECT COUNT(*) FROM observations WHERE observation_id=?1 AND source_kind='rtl_433_live'", params![source_id], |r| r.get::<_, i64>(0)).map_err(db_error)? == 1,
+        "lab_capture" => connection.query_row("SELECT COUNT(*) FROM lab_captures WHERE capture_id=?1 AND source_kind!='generated_synthetic_fixture' AND integrity='verified_at_import'", params![source_id], |r| r.get::<_, i64>(0)).map_err(db_error)? == 1,
+        "survey_candidate" => connection.query_row("SELECT COUNT(*) FROM survey_candidates c JOIN sessions s ON s.run_id=c.run_id WHERE c.candidate_id=?1 AND s.source_kind='rf_survey_live'", params![source_id], |r| r.get::<_, i64>(0)).map_err(db_error)? == 1,
+        _ => false,
+    })
+}
+
+fn link_experiment_evidence(
+    transaction: &Transaction<'_>,
+    experiment_id: &str,
+    item: &EvidenceInput,
+    role: &str,
+) -> Result<(), String> {
+    if !matches!(
+        role,
+        "motivation" | "input" | "output" | "comparison" | "limitation"
+    ) {
+        return Err("unsupported experiment evidence role".into());
+    }
+    if !source_is_available(transaction, &item.source_type, &item.source_id)? {
+        return Err(format!(
+            "authentic evidence {}:{} was not found or is not eligible",
+            item.source_type, item.source_id
+        ));
+    }
+    transaction.execute("INSERT OR IGNORE INTO experiment_evidence(experiment_id,role,source_type,source_id) VALUES(?1,?2,?3,?4)", params![experiment_id, role, item.source_type, item.source_id]).map_err(db_error)?;
     Ok(())
 }
 
@@ -1964,6 +2278,32 @@ pub async fn link_investigation_evidence(
     .map_err(|e| format!("research write worker failed: {e}"))?
 }
 #[tauri::command]
+pub async fn create_experiment(
+    state: State<'_, JournalStore>,
+    investigation_id: String,
+    request: CreateExperimentRequest,
+) -> Result<String, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.create_experiment(&investigation_id, &request)
+    })
+    .await
+    .map_err(|e| format!("experiment write worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn record_experiment_outcome(
+    state: State<'_, JournalStore>,
+    experiment_id: String,
+    request: RecordExperimentOutcomeRequest,
+) -> Result<(), String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.record_experiment_outcome(&experiment_id, &request)
+    })
+    .await
+    .map_err(|e| format!("experiment write worker failed: {e}"))?
+}
+#[tauri::command]
 pub async fn list_collection_specimens(
     state: State<'_, JournalStore>,
 ) -> Result<Vec<CollectionSpecimen>, String> {
@@ -2451,7 +2791,140 @@ fn migrate(connection: &Connection) -> Result<(), String> {
         verify_database_integrity_transaction(&transaction)?;
         transaction.commit().map_err(db_error)?;
     }
+    if version < 14 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        let experiment_tables = [
+            "research_experiments",
+            "experiment_evidence",
+            "experiment_history",
+            "experiment_outcomes",
+        ];
+        let mut present_tables = 0;
+        for table in experiment_tables {
+            if table_exists(&transaction, table)? {
+                present_tables += 1;
+            }
+        }
+        if present_tables == 0 {
+            transaction.execute_batch("CREATE TABLE research_experiments (experiment_id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL REFERENCES investigations(investigation_id) ON DELETE CASCADE, template_id TEXT, template_version INTEGER, question TEXT NOT NULL CHECK(length(trim(question)) BETWEEN 1 AND 2000), purpose TEXT NOT NULL CHECK(length(trim(purpose)) BETWEEN 1 AND 4000), method TEXT NOT NULL CHECK(length(trim(method)) BETWEEN 1 AND 4000), expected_observations TEXT NOT NULL CHECK(length(trim(expected_observations)) BETWEEN 1 AND 4000), limitations TEXT NOT NULL CHECK(length(trim(limitations)) BETWEEN 1 AND 4000), notes TEXT NOT NULL DEFAULT '', planned_settings_json TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('planned','in_progress','completed','inconclusive','canceled','failed')), created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, started_at_ms INTEGER, ended_at_ms INTEGER); CREATE TABLE experiment_evidence (experiment_id TEXT NOT NULL REFERENCES research_experiments(experiment_id) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('motivation','input','output','comparison','limitation')), source_type TEXT NOT NULL CHECK(source_type IN ('journal_session','observation','lab_capture','survey_candidate')), source_id TEXT NOT NULL, PRIMARY KEY(experiment_id,role,source_type,source_id)); CREATE TABLE experiment_history (history_id INTEGER PRIMARY KEY AUTOINCREMENT, experiment_id TEXT NOT NULL REFERENCES research_experiments(experiment_id) ON DELETE CASCADE, event_type TEXT NOT NULL, from_status TEXT, to_status TEXT, note TEXT, created_at_ms INTEGER NOT NULL); CREATE TABLE experiment_outcomes (outcome_id TEXT PRIMARY KEY, experiment_id TEXT NOT NULL REFERENCES research_experiments(experiment_id) ON DELETE CASCADE, summary TEXT NOT NULL CHECK(length(trim(summary)) BETWEEN 1 AND 8000), evidence_state TEXT NOT NULL CHECK(evidence_state IN ('none','authentic_reference','not_verified')), recorded_at_ms INTEGER NOT NULL); CREATE INDEX experiments_investigation ON research_experiments(investigation_id,created_at_ms DESC); CREATE INDEX experiment_evidence_source ON experiment_evidence(source_type,source_id); CREATE INDEX experiment_history_experiment ON experiment_history(experiment_id,history_id);").map_err(db_error)?;
+        } else if present_tables != experiment_tables.len() {
+            return Err(
+                "journal schema v14 is partially initialized: experiment tables are incomplete"
+                    .into(),
+            );
+        }
+        validate_experiment_schema(&transaction)?;
+        verify_database_integrity_transaction(&transaction)?;
+        transaction
+            .execute_batch("PRAGMA user_version = 14;")
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
     verify_database_integrity(connection)?;
+    Ok(())
+}
+
+fn validate_experiment_schema(connection: &Connection) -> Result<(), String> {
+    let expected: [(&str, &[&str]); 4] = [
+        (
+            "research_experiments",
+            &[
+                "experiment_id",
+                "investigation_id",
+                "template_id",
+                "template_version",
+                "question",
+                "purpose",
+                "method",
+                "expected_observations",
+                "limitations",
+                "notes",
+                "planned_settings_json",
+                "status",
+                "created_at_ms",
+                "updated_at_ms",
+                "started_at_ms",
+                "ended_at_ms",
+            ],
+        ),
+        (
+            "experiment_evidence",
+            &["experiment_id", "role", "source_type", "source_id"],
+        ),
+        (
+            "experiment_history",
+            &[
+                "history_id",
+                "experiment_id",
+                "event_type",
+                "from_status",
+                "to_status",
+                "note",
+                "created_at_ms",
+            ],
+        ),
+        (
+            "experiment_outcomes",
+            &[
+                "outcome_id",
+                "experiment_id",
+                "summary",
+                "evidence_state",
+                "recorded_at_ms",
+            ],
+        ),
+    ];
+    for (table, columns) in expected {
+        if !table_exists(connection, table)? {
+            return Err(format!(
+                "journal schema v14 is missing required table {table}"
+            ));
+        }
+        let sql = format!("PRAGMA table_info({table})");
+        let actual = connection
+            .prepare(&sql)
+            .map_err(db_error)?
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(db_error)?
+            .map(|row| row.map_err(db_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        for column in columns {
+            if !actual.iter().any(|item| item == column) {
+                return Err(format!(
+                    "journal schema v14 table {table} is missing column {column}"
+                ));
+            }
+        }
+        let definition: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+                params![table],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        let definition = definition.to_ascii_lowercase();
+        let required_fragments: &[&str] = match table {
+            "research_experiments" => &["references investigations", "status text not null check"],
+            "experiment_evidence" => &[
+                "references research_experiments",
+                "role text not null check",
+            ],
+            "experiment_history" => &["references research_experiments"],
+            "experiment_outcomes" => &[
+                "references research_experiments",
+                "evidence_state text not null check",
+            ],
+            _ => &[],
+        };
+        if required_fragments
+            .iter()
+            .any(|fragment| !definition.contains(fragment))
+        {
+            return Err(format!(
+                "journal schema v14 table {table} has incompatible constraints"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -4041,7 +4514,7 @@ mod tests {
             connection
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            13
+            SCHEMA_VERSION
         );
         assert!(
             connection
@@ -4348,5 +4821,242 @@ mod tests {
                 .any(|item| item.reason.as_deref() == Some("missing_field")
                     && item.title == "Capture metadata is incomplete")
         );
+    }
+
+    #[test]
+    fn experiment_plan_and_user_outcome_survive_reopen_without_fake_evidence() {
+        let path = temp_path("experiment-reopen");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let investigation_id = store
+            .create_investigation(&CreateInvestigationRequest {
+                title: "Unidentified 433 MHz activity".into(),
+                description: None,
+                frequency_hz: Some(433_920_000),
+                range_start_hz: None,
+                range_end_hz: None,
+                identity_status: "unknown".into(),
+                evidence: Vec::new(),
+            })
+            .unwrap();
+        let experiment_id = store
+            .create_experiment(
+                &investigation_id,
+                &CreateExperimentRequest {
+                    template_id: Some("repeat-bounded-survey".into()),
+                    template_version: Some(1),
+                    question: "Does activity vary between bounded visits?".into(),
+                    purpose: "Reduce uncertainty about recorded recurrence.".into(),
+                    method: "Review or repeat the existing bounded survey workflow.".into(),
+                    expected_observations: "Visits may differ within their observed windows."
+                        .into(),
+                    limitations: "A difference cannot identify a transmitter.".into(),
+                    notes: "User settings to review before starting.".into(),
+                    planned_settings: serde_json::json!({"passes": 2}),
+                    evidence: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert!(
+            store
+                .record_experiment_outcome(
+                    &experiment_id,
+                    &RecordExperimentOutcomeRequest {
+                        status: "completed".into(),
+                        summary:
+                            "Completed the planning review without collecting a new recording."
+                                .into(),
+                        evidence_state: "none".into(),
+                        evidence: Vec::new()
+                    }
+                )
+                .is_err()
+        );
+        store
+            .record_experiment_outcome(
+                &experiment_id,
+                &RecordExperimentOutcomeRequest {
+                    status: "in_progress".into(),
+                    summary: "Started manually; no acquisition was started by the plan.".into(),
+                    evidence_state: "none".into(),
+                    evidence: Vec::new(),
+                },
+            )
+            .unwrap();
+        store.record_experiment_outcome(&experiment_id, &RecordExperimentOutcomeRequest { status: "completed".into(), summary: "User marked the bounded work complete; intended RF observation was not confirmed.".into(), evidence_state: "none".into(), evidence: Vec::new() }).unwrap();
+        drop(store);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let detail = reopened
+            .get_investigation(&investigation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.experiments.len(), 1);
+        assert_eq!(detail.experiments[0].status, "completed");
+        assert_eq!(detail.experiments[0].history.len(), 3);
+        assert_eq!(
+            detail.experiments[0]
+                .outcome
+                .as_ref()
+                .unwrap()
+                .evidence_state,
+            "none"
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn experiment_validation_rejects_unknown_templates_and_bad_settings() {
+        let request = CreateExperimentRequest {
+            template_id: Some("arbitrary-cli".into()),
+            template_version: Some(1),
+            question: "Question".into(),
+            purpose: "Purpose".into(),
+            method: "Method".into(),
+            expected_observations: "Expected".into(),
+            limitations: "Limit".into(),
+            notes: String::new(),
+            planned_settings: serde_json::json!({}),
+            evidence: Vec::new(),
+        };
+        assert!(
+            validate_experiment_request(&request)
+                .unwrap_err()
+                .contains("template")
+        );
+        let mut bad = request;
+        bad.template_id = None;
+        bad.template_version = None;
+        bad.planned_settings = serde_json::json!([]);
+        assert!(
+            validate_experiment_request(&bad)
+                .unwrap_err()
+                .contains("settings")
+        );
+        assert!(!valid_experiment_transition("planned", "completed"));
+        assert!(valid_experiment_transition("in_progress", "inconclusive"));
+    }
+
+    fn valid_experiment_request() -> CreateExperimentRequest {
+        CreateExperimentRequest {
+            template_id: None,
+            template_version: None,
+            question: "What bounded question should be investigated next?".into(),
+            purpose: "Reduce one documented uncertainty.".into(),
+            method: "Review a supported workflow without starting it automatically.".into(),
+            expected_observations: "The observations may differ within the recorded coverage."
+                .into(),
+            limitations: "The result cannot establish a transmitter identity.".into(),
+            notes: String::new(),
+            planned_settings: serde_json::json!({}),
+            evidence: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn experiment_validation_rejects_unknown_template_before_other_invalid_fields() {
+        let mut request = valid_experiment_request();
+        request.template_id = Some("arbitrary-cli".into());
+        request.question.clear();
+        let error = validate_experiment_request(&request).unwrap_err();
+        assert_eq!(error, "unsupported experiment template");
+    }
+
+    #[test]
+    fn experiment_validation_rejects_unsupported_template_version() {
+        let mut request = valid_experiment_request();
+        request.template_id = Some("focused-iq-capture".into());
+        request.template_version = Some(2);
+        assert_eq!(
+            validate_experiment_request(&request).unwrap_err(),
+            "supported experiment templates require version 1"
+        );
+    }
+
+    #[test]
+    fn experiment_validation_rejects_non_object_planned_settings() {
+        let mut request = valid_experiment_request();
+        request.planned_settings = serde_json::json!(["arbitrary", "arguments"]);
+        assert_eq!(
+            validate_experiment_request(&request).unwrap_err(),
+            "planned settings must be an object"
+        );
+    }
+
+    #[test]
+    fn experiment_validation_accepts_manual_plan_without_notes() {
+        let request = valid_experiment_request();
+        let result = validate_experiment_request(&request);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn experiment_validation_accepts_all_reviewed_template_ids_at_version_one() {
+        for template_id in [
+            "repeat-bounded-survey",
+            "overlapping-window-survey",
+            "focused-iq-capture",
+            "laboratory-replay",
+            "before-after-review",
+            "manual",
+        ] {
+            let mut request = valid_experiment_request();
+            request.template_id = Some(template_id.into());
+            request.template_version = Some(1);
+            let result = validate_experiment_request(&request);
+            assert!(result.is_ok(), "{template_id}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn experiment_validation_still_requires_research_fields() {
+        let mut request = valid_experiment_request();
+        request.question.clear();
+        let result = validate_experiment_request(&request);
+        assert_eq!(
+            result.unwrap_err(),
+            "experiment question must be between 1 and 2000 characters"
+        );
+    }
+
+    #[test]
+    fn stale_v13_marker_with_compatible_experiment_tables_is_revalidated_as_v14() {
+        let path = temp_path("experiment-stale-version");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        drop(store);
+        let connection = Connection::open(&path).unwrap();
+        connection.pragma_update(None, "user_version", 13).unwrap();
+        drop(connection);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        assert!(reopened.list_investigations(false).unwrap().is_empty());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn partial_v14_tables_fail_without_advancing_stale_version_marker() {
+        let path = temp_path("experiment-partial-schema");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        drop(store);
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute("DROP TABLE experiment_outcomes", [])
+            .unwrap();
+        connection.pragma_update(None, "user_version", 13).unwrap();
+        drop(connection);
+        let error = JournalStore::open_for_test(path.clone()).unwrap_err();
+        assert!(error.contains("partially initialized"));
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            13
+        );
+        let _ = fs::remove_file(path);
     }
 }

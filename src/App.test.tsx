@@ -959,6 +959,50 @@ describe("research investigations workspace", () => {
     expect(container.textContent).toContain("View in Collection");
   });
 
+  it("reviews and persists a guided experiment plan without starting acquisition", async () => {
+    const linked = { ...emptyDetail, researchSummary: { summaryVersion: "research-summary-1", availableEvidenceCount: 0, unavailableEvidenceCount: 0, measuredFacts: [], interpretations: [], unknowns: [], conflicts: [], recommendations: [{ recommendationId: "focused-iq-capture", title: "Preserve a focused sample", question: "Does a deliberate recording preserve a repeatable feature?", statement: "A focused capture can support later Laboratory inspection.", destination: "Explore -> I/Q Capture -> Laboratory", citations: [] }] }, experiments: [] };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([]);
+      if (command === "get_investigation") return Promise.resolve(linked);
+      if (command === "create_experiment") return Promise.resolve("experiment-1");
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("APPLICATION SUGGESTION");
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Review and plan"))?.click(); await Promise.resolve(); });
+    const dialog = container.querySelector('[aria-labelledby="experiment-plan-title"]');
+    expect(dialog?.textContent).toContain("This is a user-reviewed plan");
+    expect(dialog?.querySelector<HTMLTextAreaElement>("textarea")?.value).toContain("Does a deliberate recording");
+    await act(async () => { [...dialog?.querySelectorAll("button") ?? []].find((button) => button.textContent?.includes("Save reviewed plan"))?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command, args]) => command === "create_experiment" && (args as { investigationId: string; request: { templateId: string; templateVersion: number } }).investigationId === "investigation-97" && (args as { request: { templateId: string; templateVersion: number } }).request.templateId === "focused-iq-capture")).toBe(true);
+  });
+
+  it("shows persisted experiment status and warns when completion has no evidence", async () => {
+    const experiment = { experimentId: "experiment-1", investigationId: "investigation-97", templateId: "repeat-bounded-survey", templateVersion: 1, question: "Does activity recur?", purpose: "Reduce uncertainty", method: "Review bounded visits", expectedObservations: "Differences are possible", limitations: "No identity inference", notes: "", plannedSettings: {}, status: "in_progress", createdAtMs: 1, updatedAtMs: 2, startedAtMs: 2, endedAtMs: null, evidence: [], history: [{ historyId: 1, eventType: "created", fromStatus: null, toStatus: "planned", note: null, createdAtMs: 1 }], outcome: null };
+    const linked = { ...emptyDetail, researchSummary: { summaryVersion: "research-summary-1", availableEvidenceCount: 0, unavailableEvidenceCount: 0, measuredFacts: [], interpretations: [], unknowns: [], conflicts: [], recommendations: [] }, experiments: [experiment] };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([]);
+      if (command === "get_investigation") return Promise.resolve(linked);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("in progress");
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Record outcome"))?.click(); await Promise.resolve(); });
+    const dialog = container.querySelector('[aria-labelledby="experiment-outcome-title"]');
+    const text = dialog?.querySelector<HTMLTextAreaElement>("textarea");
+    act(() => setInputValue(text ?? null, "Completed by review only; no intended RF observation was confirmed."));
+    await act(async () => { [...dialog?.querySelectorAll("button") ?? []].find((button) => button.textContent?.includes("Save outcome"))?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command, args]) => command === "record_experiment_outcome" && (args as { request: { evidenceState: string; status: string } }).request.status === "completed" && (args as { request: { evidenceState: string } }).request.evidenceState === "none")).toBe(true);
+  });
+
   it("renders research specimens as compact human-named cards and opens their investigation", async () => {
     const specimen = { specimenId: "specimen-97", name: "Evening band activity", identityStatus: "unidentified", notes: "Curated from investigation Activity near 97.7 MHz.", classification: null, investigationId: "investigation-97", createdAtMs: 3, updatedAtMs: 4, evidenceCount: 4 };
     invokeMock.mockImplementation((command) => {

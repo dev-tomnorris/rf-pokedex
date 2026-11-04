@@ -1,6 +1,6 @@
 # RF Pokédex — User Guide and Intended Experience
 
-**Version:** Product UX baseline, 2026-11-04; NOAA-first roadmap and accepted 007D-A/B1 research revision. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
+**Version:** Product UX baseline, 2026-11-04; NOAA-first roadmap and accepted 007D-A/B1/B2.1 research revision. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
 
 ## What RF Pokédex is for
 
@@ -30,7 +30,11 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 **Research Investigations (Task 007D-A/B1):** create a notebook around authentic saved evidence, attach survey candidates/I/Q captures/supported decoder records, add timestamped observations, hypotheses, questions and conclusions, and read the deterministic `field-guide-2` plus the typed `research-summary-1` Investigation at a glance. The glance answers what was observed, what the evidence may suggest, what remains unknown and one useful next step. Detailed findings expose measured values, units, fields, citations and source navigation; human research entries remain attributed and are never rewritten or verified by the software. The summary is not automatic signal identification.
 
-**Not yet available:** FM broadcast audio, SatDump orchestration, ML, optional local LLM assistance, 007D-B2 guided experiments and 007D-B3 Collection learning progression. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
+**Guided experiments (Task 007D-B2.1):** inside an investigation, review an application suggestion or choose **Manual plan**, edit the research question, purpose, proposed method, expected observations, limitations, notes and planned settings, then save the reviewed plan. Existing related plans remain visible so repeated work is recognizable. Later, reopen the investigation and record **In Progress**, **Completed**, **Inconclusive**, **Canceled** or **Failed** as a user-authored outcome where the lifecycle permits. The plan does not start Explore, I/Q capture or Laboratory automatically. A completed plan without a new authentic result is clearly reported as user completion, not proof that an intended RF signal was observed.
+
+B2.1 stores references to existing eligible authentic Journal, survey, decoder-observation or verified Laboratory evidence; it does not copy raw recordings or turn a plan, status or note into a measurement. SQLite schema v14 keeps experiment plans, role-based evidence links, timestamped history and user-reported outcomes separate. B2.2/B2.3 remain upcoming for explicit workflow handoffs, effective acquisition/output attachment, recommendation context and bounded before/after comparisons.
+
+**Not yet available:** FM broadcast audio, SatDump orchestration, ML, optional local LLM assistance, B2.2/B2.3 guided execution/comparison work and 007D-B3 Collection learning progression. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
 
 ## Example future expeditions
 
