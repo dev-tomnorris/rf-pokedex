@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-pub(crate) const SCHEMA_VERSION: i32 = 15;
+pub(crate) const SCHEMA_VERSION: i32 = 16;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -3019,7 +3019,86 @@ fn migrate(connection: &Connection) -> Result<(), String> {
         verify_database_integrity_transaction(&transaction)?;
         transaction.commit().map_err(db_error)?;
     }
+    if version < 16 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        if table_exists(&transaction, "assistant_message_sources")? {
+            validate_assistant_message_sources_schema(&transaction)?;
+        } else {
+            transaction.execute_batch("CREATE TABLE assistant_message_sources (message_id TEXT NOT NULL REFERENCES assistant_messages(message_id) ON DELETE CASCADE, citation_id TEXT NOT NULL, source_type TEXT NOT NULL CHECK(source_type IN ('journal_session','observation','lab_capture','survey_candidate')), source_id TEXT NOT NULL, title TEXT NOT NULL, available INTEGER NOT NULL CHECK(available IN (0,1)), authority TEXT NOT NULL, recorded_at_ms INTEGER, frequency_hz REAL, summary TEXT NOT NULL, quality TEXT NOT NULL, navigation_type TEXT, navigation_id TEXT, PRIMARY KEY(message_id,citation_id)); CREATE INDEX assistant_message_sources_message ON assistant_message_sources(message_id);").map_err(db_error)?;
+        }
+        validate_assistant_message_sources_schema(&transaction)?;
+        transaction.execute_batch("PRAGMA user_version = 16;").map_err(db_error)?;
+        verify_database_integrity_transaction(&transaction)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    validate_assistant_message_sources_schema(connection)?;
     verify_database_integrity(connection)?;
+    Ok(())
+}
+
+fn validate_assistant_message_sources_schema(connection: &Connection) -> Result<(), String> {
+    if !table_exists(connection, "assistant_message_sources")? {
+        return Err("journal schema v16 is missing required table assistant_message_sources".into());
+    }
+    let expected = [
+        "message_id", "citation_id", "source_type", "source_id", "title", "available",
+        "authority", "recorded_at_ms", "frequency_hz", "summary", "quality", "navigation_type",
+        "navigation_id",
+    ];
+    let actual = connection
+        .prepare("PRAGMA table_info(assistant_message_sources)")
+        .map_err(db_error)?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(db_error)?
+        .map(|row| row.map_err(db_error))
+        .collect::<Result<Vec<_>, _>>()?;
+    if actual.len() != expected.len() || actual.iter().zip(expected).any(|(actual, expected)| actual != expected) {
+        return Err("journal schema v16 table assistant_message_sources has incompatible columns".into());
+    }
+    let definition: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='assistant_message_sources'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    let definition: String = definition
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    for fragment in [
+        "references assistant_messages(message_id) on delete cascade",
+        "source_type text not null check(source_type in ('journal_session','observation','lab_capture','survey_candidate'))",
+        "available integer not null check(available in (0,1))",
+        "primary key(message_id,citation_id)",
+    ] {
+        if !definition.contains(&fragment.replace(' ', "")) {
+            return Err(format!(
+                "journal schema v16 table assistant_message_sources has incompatible constraints: missing {fragment}"
+            ));
+        }
+    }
+    let index_exists: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='assistant_message_sources_message' AND tbl_name='assistant_message_sources'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if index_exists != 1 {
+        return Err("journal schema v16 is missing index assistant_message_sources_message".into());
+    }
+    let indexed_columns = connection
+        .prepare("PRAGMA index_info(assistant_message_sources_message)")
+        .map_err(db_error)?
+        .query_map([], |row| row.get::<_, String>(2))
+        .map_err(db_error)?
+        .map(|row| row.map_err(db_error))
+        .collect::<Result<Vec<_>, _>>()?;
+    if indexed_columns.len() != 1 || indexed_columns[0] != "message_id" {
+        return Err("journal schema v16 index assistant_message_sources_message has incompatible columns".into());
+    }
     Ok(())
 }
 
@@ -3518,6 +3597,69 @@ mod tests {
     }
 
     #[test]
+    fn v15_upgrade_preserves_assistant_messages_and_source_associations() {
+        let path = temp_path("v15-to-v16-assistant-sources");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let connection_id = "conversation-v15";
+        let message_id = "message-v15";
+        store.with_connection(|connection| {
+            connection.execute("INSERT INTO assistant_conversations (conversation_id,title,created_at_ms,updated_at_ms) VALUES (?1,'Historical assistant',1,2)", [connection_id]).map_err(db_error)?;
+            connection.execute("INSERT INTO assistant_messages (message_id,conversation_id,role,content,provider,model,status,sequence_no,created_at_ms) VALUES (?1,?2,'assistant','Saved answer','ollama','model','complete',0,2)", params![message_id, connection_id]).map_err(db_error)?;
+            connection.execute("DROP TABLE assistant_message_sources", []).map_err(db_error)?;
+            connection.pragma_update(None, "user_version", 15).map_err(db_error)
+        }).unwrap();
+        drop(store);
+
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        reopened.with_connection(|connection| {
+            connection.execute("INSERT INTO assistant_message_sources (message_id,citation_id,source_type,source_id,title,available,authority,summary,quality) VALUES (?1,'lab_capture:capture-v15','lab_capture','capture-v15','Historical capture',1,'instrument-derived-record','Saved source','verified_at_import')", [message_id]).map_err(db_error)?;
+            Ok(())
+        }).unwrap();
+        drop(reopened);
+        let reopened_again = JournalStore::open_for_test(path.clone()).unwrap();
+        reopened_again.with_connection(|connection| {
+            let content: String = connection.query_row("SELECT content FROM assistant_messages WHERE message_id=?1", [message_id], |row| row.get(0)).map_err(db_error)?;
+            let sources: i64 = connection.query_row("SELECT COUNT(*) FROM assistant_message_sources WHERE message_id=?1", [message_id], |row| row.get(0)).map_err(db_error)?;
+            assert_eq!(content, "Saved answer");
+            assert_eq!(sources, 1);
+            Ok(())
+        }).unwrap();
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn incomplete_v16_source_schema_fails_without_repairing_it() {
+        let path = temp_path("incomplete-v16-source-schema");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        drop(store);
+        let connection = Connection::open(&path).unwrap();
+        connection.execute("DROP INDEX assistant_message_sources_message", []).unwrap();
+        let error = JournalStore::open_for_test(path.clone()).unwrap_err();
+        assert!(error.contains("assistant_message_sources") && error.contains("index"));
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(connection.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0)).unwrap(), SCHEMA_VERSION);
+        let index_count: i64 = connection.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='assistant_message_sources_message'", [], |row| row.get(0)).unwrap();
+        assert_eq!(index_count, 0);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn deleting_an_assistant_conversation_cascades_to_source_associations() {
+        let path = temp_path("assistant-source-cascade");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        store.with_connection(|connection| {
+            connection.execute("INSERT INTO assistant_conversations (conversation_id,title,created_at_ms,updated_at_ms) VALUES ('conversation-cascade','Cascade',1,1)", []).map_err(db_error)?;
+            connection.execute("INSERT INTO assistant_messages (message_id,conversation_id,role,content,status,sequence_no,created_at_ms) VALUES ('message-cascade','conversation-cascade','assistant','Answer','complete',0,1)", []).map_err(db_error)?;
+            connection.execute("INSERT INTO assistant_message_sources (message_id,citation_id,source_type,source_id,title,available,authority,summary,quality) VALUES ('message-cascade','observation:observation-cascade','observation','observation-cascade','Observation',0,'unavailable-record','Unavailable','unknown')", []).map_err(db_error)?;
+            connection.execute("DELETE FROM assistant_conversations WHERE conversation_id='conversation-cascade'", []).map_err(db_error)?;
+            let count: i64 = connection.query_row("SELECT COUNT(*) FROM assistant_message_sources", [], |row| row.get(0)).map_err(db_error)?;
+            assert_eq!(count, 0);
+            Ok(())
+        }).unwrap();
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn fresh_database_accepts_iq_capture_source_kind() {
         let path = temp_path("fresh-iq-source-kind");
         let store = JournalStore::open_for_test(path.clone()).unwrap();
@@ -3779,6 +3921,7 @@ mod tests {
             .execute("DROP TABLE discovery_observation_links", [])
             .ok();
         connection.execute("DROP TABLE discoveries", []).ok();
+        connection.execute("DROP TABLE assistant_message_sources", []).ok();
         connection.pragma_update(None, "user_version", 1).unwrap();
         drop(connection);
         let reopened = JournalStore::open_for_test(path.clone()).unwrap();
@@ -4030,8 +4173,9 @@ mod tests {
              DROP TABLE sessions;
              ALTER TABLE sessions_v9 RENAME TO sessions;
              CREATE INDEX sessions_recent ON sessions(created_at_ms DESC);
-             PRAGMA user_version = 9;",
+              PRAGMA user_version = 9;",
         ).unwrap();
+        connection.execute("DROP TABLE assistant_message_sources", []).unwrap();
         connection
             .pragma_update(None, "foreign_keys", "ON")
             .unwrap();
@@ -4628,6 +4772,7 @@ mod tests {
         let store = JournalStore::open_for_test(path.clone()).unwrap();
         drop(store);
         let connection = Connection::open(&path).unwrap();
+        connection.execute("DROP TABLE assistant_message_sources", []).unwrap();
         connection
             .execute_batch("ALTER TABLE survey_windows DROP COLUMN pass_index; ALTER TABLE survey_candidates DROP COLUMN measurements_json; ALTER TABLE survey_candidates DROP COLUMN observed_passes_json; PRAGMA user_version = 11;")
             .unwrap();
@@ -5244,6 +5389,7 @@ mod tests {
         let store = JournalStore::open_for_test(path.clone()).unwrap();
         drop(store);
         let connection = Connection::open(&path).unwrap();
+        connection.execute("DROP TABLE assistant_message_sources", []).unwrap();
         connection.pragma_update(None, "user_version", 13).unwrap();
         drop(connection);
         let reopened = JournalStore::open_for_test(path.clone()).unwrap();

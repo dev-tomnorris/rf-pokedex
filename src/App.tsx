@@ -32,6 +32,7 @@ import { IQ_SAMPLE_RATE_HZ, NOAA_TUNING_FREQUENCY_HZ, startIqCapture, stopIqCapt
 import { proposeCaptureCenter, startDiscoverySurvey, stopDiscoverySurvey, type SurveyCandidate, type SurveyEvent, type SurveyWindow } from "./discovery";
 import { addResearchEntry, archiveInvestigation, attachExperimentEvidence, createCollectionSpecimen, createExperiment, createInvestigation, getInvestigation, linkInvestigationEvidence, listCollectionSpecimens, listInvestigationEvidence, listInvestigations, recordExperimentOutcome, updateInvestigation, type CollectionSpecimen, type EvidenceInput, type EvidenceReference, type Investigation, type InvestigationDetail, type EntryType, type IdentityStatus, type HypothesisStatus, type ResearchSummary, type ResearchSummaryCitation, type ResearchSummaryItem, type ResearchExperiment, type ExperimentStatus } from "./research";
 import { AssistantPanel } from "./AssistantPanel";
+import type { ResearchSource } from "./assistant";
 import { Settings } from "./Settings";
 
 type View = "explore" | "laboratory" | "collection" | "journal" | "investigations" | "settings";
@@ -524,6 +525,30 @@ function App() {
      try { await (expeditionMode === "weather" ? stopWeatherRadio() : stopLiveExpedition()); } catch (error) { setLiveState("failed"); setLiveDiagnostics([liveErrorMessage(error)]); }
   };
 
+  const assistantContext = view === "investigations"
+    ? { screen: "investigations", recordType: investigationDetail ? "investigation" : null, recordId: investigationDetail?.investigation.investigationId ?? null, label: investigationDetail?.investigation.title ?? "Investigation index" }
+    : view === "laboratory"
+      ? { screen: "laboratory", recordType: labAnalysis?.capture ? "lab_capture" : null, recordId: labAnalysis?.capture.captureId ?? null, label: labAnalysis?.capture.title ?? "Laboratory catalog" }
+      : view === "journal"
+        ? { screen: "journal", recordType: selectedRunId ? "journal_session" : null, recordId: selectedRunId, label: journalDetail?.session.runId ?? "Journal index" }
+        : view === "collection"
+          ? { screen: "collection", recordType: null, recordId: null, label: "Collection" }
+          : view === "explore"
+            ? { screen: "explore", recordType: selectedSurveyCandidate ? "survey_candidate" : null, recordId: selectedSurveyCandidate?.candidateId ?? null, label: selectedSurveyCandidate ? `Measured candidate ${selectedSurveyCandidate.centerFrequencyHz / 1_000_000} MHz` : "Explore workbench" }
+            : { screen: "settings", recordType: null, recordId: null, label: "Settings" };
+
+  useEffect(() => {
+    const openSource = (event: Event) => {
+      const source = (event as CustomEvent<ResearchSource>).detail;
+      if (!source?.navigationId) return;
+      const context = { investigationId: investigationDetail?.investigation.investigationId ?? "" };
+      if (source.navigationType === "lab_capture") void openResearchCapture(source.navigationId, context);
+      else if (source.navigationType === "journal_session") void openResearchJournal(source.navigationId, context);
+    };
+    window.addEventListener("rf-pokedex:open-research-source", openSource);
+    return () => window.removeEventListener("rf-pokedex:open-research-source", openSource);
+  }, [investigationDetail?.investigation.investigationId]);
+
   return (
     <div className={`app-shell ${assistantOpen ? "assistant-visible" : "assistant-hidden"}`} style={{ "--assistant-width": `${assistantWidth}px` } as CSSProperties}>
       <aside className="rail">
@@ -721,7 +746,7 @@ function App() {
          {view === "settings" && <Settings />}
        </main>
 
-      <AssistantPanel open={assistantOpen} width={assistantWidth} onCollapse={() => setAssistantOpen(false)} onWidthChange={setAssistantWidth} />
+       <AssistantPanel open={assistantOpen} width={assistantWidth} currentContext={assistantContext} onCollapse={() => setAssistantOpen(false)} onWidthChange={setAssistantWidth} />
 
       {selected && (
         <ObservationDetail

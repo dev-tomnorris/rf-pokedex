@@ -6,10 +6,14 @@ const defaultConfig: AssistantConfig = { provider: "ollama", ollamaEndpoint: "ht
 export type AssistantProvider = "ollama" | "openai";
 export interface AssistantConfig { provider: AssistantProvider; ollamaEndpoint: string; ollamaModel: string | null; openaiModel: string; openaiKeyConfigured: boolean; contextMessageLimit: number; contextCharLimit: number }
 export interface AssistantConversation { conversationId: string; title: string; createdAtMs: number; updatedAtMs: number; messageCount: number }
-export interface AssistantMessage { messageId: string; conversationId: string; role: "user" | "assistant"; content: string; provider: AssistantProvider | null; model: string | null; status: "complete" | "pending" | "canceled" | "failed"; sequenceNo: number; createdAtMs: number }
+export interface AssistantMessage { messageId: string; conversationId: string; role: "user" | "assistant"; content: string; provider: AssistantProvider | null; model: string | null; status: "complete" | "pending" | "canceled" | "failed"; sequenceNo: number; createdAtMs: number; sources?: ResearchSource[] }
 export interface AssistantConversationDetail { conversation: AssistantConversation; messages: AssistantMessage[] }
 export interface ProviderModel { id: string; label: string; sizeBytes: number | null; modifiedAt: string | null }
 export interface ConnectionStatus { provider: AssistantProvider; model: string | null; ok: boolean; message: string }
+export interface CurrentResearchContext { screen: string; recordType?: string | null; recordId?: string | null; label?: string | null }
+export interface ResearchSource { citationId: string; sourceType: string; sourceId: string; title: string; available: boolean; authority: string; recordedAtMs?: number | null; frequencyHz?: number | null; summary: string; quality: string; navigationType?: string | null; navigationId?: string | null }
+export interface ResearchContext { version: string; query: string; current: CurrentResearchContext | null; records: unknown[]; sources: ResearchSource[]; warnings: string[]; truncated: boolean }
+export interface ResearchToolDefinition { name: string; description: string; inputSchema: unknown; readOnly: boolean }
 export type AssistantEvent =
   | { event: "started"; data: { generationId: string; messageId: string; conversationId: string; provider: AssistantProvider; model: string } }
   | { event: "chunk"; data: { generationId: string; messageId: string; conversationId: string; text: string } }
@@ -28,10 +32,12 @@ export const listOllamaModels = (endpoint: string) => inTauri() ? invoke<Provide
 export const listOpenAiModels = () => inTauri() ? invoke<ProviderModel[]>("list_openai_models") : Promise.resolve([]);
 export const testAssistantConnection = () => inTauri() ? invoke<ConnectionStatus>("test_assistant_connection") : Promise.resolve({ provider: "ollama" as const, model: null, ok: false, message: "Native desktop provider checks are unavailable in a browser test." });
 export const cancelAssistantGeneration = (generationId?: string | null) => inTauri() ? invoke<void>("cancel_assistant_generation", { generationId: generationId ?? null }) : Promise.resolve();
+export const listAssistantResearchTools = () => inTauri() ? invoke<ResearchToolDefinition[]>("list_assistant_research_tools") : Promise.resolve([]);
+export const getAssistantResearchContext = (request: { query: string; current?: CurrentResearchContext | null; includeCurrent: boolean; resultLimit?: number }) => inTauri() ? invoke<ResearchContext>("get_assistant_research_context", { request }) : Promise.resolve({ version: "research-context-1", query: request.query, current: request.current ?? null, records: [], sources: [], warnings: ["Native research context is unavailable in a browser test."], truncated: false });
 
-export function sendAssistantMessage(conversationId: string, content: string, onEvent: (event: AssistantEvent) => void) {
+export function sendAssistantMessage(conversationId: string, content: string, onEvent: (event: AssistantEvent) => void, options: { currentContext?: CurrentResearchContext | null; shareResearchContext?: boolean; includeCurrentContext?: boolean } = {}) {
   if (!inTauri()) return Promise.reject(new Error("The assistant requires the Tauri desktop shell."));
   const channel = new Channel<AssistantEvent>();
   channel.onmessage = onEvent;
-  return invoke<void>("send_assistant_message", { request: { conversationId, content }, channel });
+  return invoke<void>("send_assistant_message", { request: { conversationId, content, currentContext: options.currentContext ?? null, shareResearchContext: options.shareResearchContext ?? false, includeCurrentContext: options.includeCurrentContext ?? true }, channel });
 }
