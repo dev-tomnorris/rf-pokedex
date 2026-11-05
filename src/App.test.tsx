@@ -1070,6 +1070,35 @@ describe("research investigations workspace", () => {
     expect(invokeMock.mock.calls.some(([command, args]) => command === "analyze_lab_capture" && (args as { request: { captureId: string } }).request.captureId === "iq-97")).toBe(true);
   });
 
+  it("reviews a stored handoff, does not start acquisition, and attaches a selected real output", async () => {
+    const output = { sourceType: "lab_capture", sourceId: "iq-new", title: "New verified capture", recordedAtMs: 4, frequencyHz: 97_700_000, rangeStartHz: null, rangeEndHz: null, summary: "imported; verified_at_import", quality: "verified_at_import", available: true };
+    const experiment = { experimentId: "experiment-1", investigationId: "investigation-97", templateId: "focused-iq-capture", templateVersion: 1, question: "Does the focused recording preserve the feature?", purpose: "Review a candidate", method: "Use native capture", expectedObservations: "A bounded file is persisted", limitations: "No identity inference", notes: "", plannedSettings: { centerFrequencyHz: 97_700_000, durationSeconds: 5, sampleRateHz: 1_024_000 }, status: "planned", createdAtMs: 1, updatedAtMs: 2, startedAtMs: null, endedAtMs: null, evidence: [], history: [], outcome: null };
+    const linked = { ...emptyDetail, evidence: [], experiments: [experiment] };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([output]);
+      if (command === "get_investigation") return Promise.resolve(linked);
+      if (command === "attach_experiment_evidence") return Promise.resolve(undefined);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Review proposed workflow"))?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("97700000");
+    expect(container.textContent).toContain("No receiver starts");
+    await act(async () => { ( [...container.querySelectorAll('[role="dialog"] button')].find((button) => button.textContent?.includes("Open existing workflow")) as HTMLButtonElement | undefined)?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command]) => ["start_iq_capture", "start_discovery_survey"].includes(command as string))).toBe(false);
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Attach result"))?.click(); await Promise.resolve(); });
+    const picker = container.querySelector('[aria-labelledby="experiment-output-title"]');
+    expect(picker?.textContent).toContain("New verified capture");
+    await act(async () => { picker?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click(); [...picker?.querySelectorAll("button") ?? []].find((button) => button.textContent?.includes("Confirm attachment"))?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command, args]) => command === "attach_experiment_evidence" && (args as { experimentId: string; evidence: Array<{ sourceId: string }> }).experimentId === "experiment-1" && (args as { evidence: Array<{ sourceId: string }> }).evidence[0]?.sourceId === "iq-new")).toBe(true);
+  });
+
   it("keeps the legacy empty state only when both collection types are empty", async () => {
     invokeMock.mockImplementation((command) => {
       if (command === "list_investigations") return Promise.resolve([]);

@@ -96,6 +96,7 @@ pub fn run() {
             storage::link_investigation_evidence,
             storage::create_experiment,
             storage::record_experiment_outcome,
+            storage::attach_experiment_evidence,
             storage::list_collection_specimens,
             storage::create_collection_specimen,
             spectrum_lab::list_lab_captures,

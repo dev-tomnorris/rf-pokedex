@@ -1,6 +1,6 @@
 # RF Pokédex — User Guide and Intended Experience
 
-**Version:** Product UX baseline, 2026-11-04; NOAA-first roadmap and accepted 007D-A/B1/B2.1 research revision. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
+**Version:** Product UX baseline, 2026-11-05; NOAA-first roadmap and accepted 007D-A/B1/B2.1/B2.2 research revision. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
 
 ## What RF Pokédex is for
 
@@ -30,11 +30,11 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 **Research Investigations (Task 007D-A/B1):** create a notebook around authentic saved evidence, attach survey candidates/I/Q captures/supported decoder records, add timestamped observations, hypotheses, questions and conclusions, and read the deterministic `field-guide-2` plus the typed `research-summary-1` Investigation at a glance. The glance answers what was observed, what the evidence may suggest, what remains unknown and one useful next step. Detailed findings expose measured values, units, fields, citations and source navigation; human research entries remain attributed and are never rewritten or verified by the software. The summary is not automatic signal identification.
 
-**Guided experiments (Task 007D-B2.1):** inside an investigation, review an application suggestion or choose **Manual plan**, edit the research question, purpose, proposed method, expected observations, limitations, notes and planned settings, then save the reviewed plan. Existing related plans remain visible so repeated work is recognizable. Later, reopen the investigation and record **In Progress**, **Completed**, **Inconclusive**, **Canceled** or **Failed** as a user-authored outcome where the lifecycle permits. The plan does not start Explore, I/Q capture or Laboratory automatically. A completed plan without a new authentic result is clearly reported as user completion, not proof that an intended RF signal was observed.
+**Guided experiments (Task 007D-B2.1/B2.2):** inside an investigation, review an application suggestion or choose **Manual plan**, edit the research question, purpose, proposed method, expected observations, limitations, notes and planned settings, then save the reviewed plan. For supported capture and survey plans, choose **Review proposed workflow** to inspect the stored settings before opening Explore; the receiver still requires a separate explicit start action. Existing linked captures open in Laboratory and survey sessions open in Journal using exact source IDs, with **Return to experiment** available. After a successful persisted workflow, return to the experiment and choose **Attach result**, review the authentic source, and confirm the v14 `output` evidence role. Missing, failed, canceled, incomplete, synthetic and duplicate sources are rejected, and attachment does not automatically complete the experiment. Later, reopen the investigation and record **In Progress**, **Completed**, **Inconclusive**, **Canceled** or **Failed** as a user-authored outcome where the lifecycle permits. A completed plan without a new authentic result is clearly reported as user completion, not proof that an intended RF signal was observed.
 
-B2.1 stores references to existing eligible authentic Journal, survey, decoder-observation or verified Laboratory evidence; it does not copy raw recordings or turn a plan, status or note into a measurement. SQLite schema v14 keeps experiment plans, role-based evidence links, timestamped history and user-reported outcomes separate. B2.2/B2.3 remain upcoming for explicit workflow handoffs, effective acquisition/output attachment, recommendation context and bounded before/after comparisons.
+B2.1/B2.2 store references to eligible authentic Journal, survey, decoder-observation or verified Laboratory evidence; they do not copy raw recordings or turn a plan, status or note into a measurement. SQLite schema v14 keeps experiment plans, motivation/input/output evidence roles, timestamped history and user-reported outcomes separate. B2.3 bounded before/after comparison and recommendation context remain deferred, as does B3 Collection learning progression.
 
-**Not yet available:** FM broadcast audio, SatDump orchestration, ML, optional local LLM assistance, B2.2/B2.3 guided execution/comparison work and 007D-B3 Collection learning progression. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
+**Not yet available:** FM broadcast audio, SatDump orchestration, ML, optional local LLM assistance, B2.3 evidence comparison/recommendation prioritization and 007D-B3 Collection learning progression. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
 
 ## Example future expeditions
 
@@ -61,6 +61,21 @@ B2.1 stores references to existing eligible authentic Journal, survey, decoder-o
 ### Spectrum Laboratory (Task 007)
 
 The Laboratory is the accepted offline I/Q investigation workspace: import a documented SigMF recording or explicitly configured raw `cu8`/`cf32_le` file, inspect a *measured* FFT/waterfall, replay signal analysis and preserve evidence suitable for future ML. It is distinct from receiving/playing NOAA audio and does not acquire live RF. Task 007 was hardware-accepted with an authentic 1-second Nooelec SMArt XTR v5 `cu8` capture at 1,024,000 samples/second; the measured +100,000 Hz peak was consistent with the declared 162.350 MHz tuned center.
+
+The recent human-reviewed 97.7 MHz capture displayed extensive sample saturation in Laboratory. Treat this as a data-quality investigation item requiring review of gain, sample representation and capture conditions; it is not evidence for a particular transmitter and does not automatically invalidate the experiment handoff or authentic file provenance.
+
+### Research handoff recovery (Task 007D-B2.2)
+
+Use the genuine saved investigation rather than a synthetic fixture:
+
+1. Open **Investigations** and select the saved experiment.
+2. Use **Open evidence** on an existing I/Q capture or originating survey. Laboratory and Journal show **Return to experiment**.
+3. For a new supported capture or survey, choose **Review proposed workflow**, inspect the proposed frequency/range, duration, pass count and sample rate, then open Explore.
+4. Select the receiver and press the existing Explore start button yourself. Ownership, cancellation, timeout and process cleanup remain controlled by the existing Rust backend.
+5. After a successful persisted result, return to the experiment and choose **Attach result**. Confirm the exact source ID and provenance before saving.
+6. Reopen after restart to verify the output role and history. The experiment status remains independently user-controlled.
+
+Opening a capture or attaching it does not compare evidence, identify a transmitter, or automatically complete a hypothesis. B2.3 comparison and B3 Collection progression are deferred.
 
 ### C. Satellite pass (planned Orbital/SatDump)
 

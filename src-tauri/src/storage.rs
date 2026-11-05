@@ -978,6 +978,9 @@ impl JournalStore {
             let current: Option<String> = transaction.query_row("SELECT status FROM research_experiments WHERE experiment_id=?1", params![experiment_id], |row| row.get(0)).optional().map_err(db_error)?;
             let Some(current) = current else { return Err("experiment was not found".into()); };
             if !valid_experiment_transition(&current, &request.status) { return Err(format!("cannot move experiment from {current} to {}", request.status)); }
+            if !request.evidence.is_empty() && request.status != "completed" {
+                return Err("only a completed experiment may attach output evidence".into());
+            }
             let now = now_ms();
             let ended = matches!(request.status.as_str(), "completed" | "inconclusive" | "canceled" | "failed");
             transaction.execute("UPDATE research_experiments SET status=?2,updated_at_ms=?3,started_at_ms=CASE WHEN ?2='in_progress' AND started_at_ms IS NULL THEN ?3 ELSE started_at_ms END,ended_at_ms=CASE WHEN ?4 THEN ?3 ELSE ended_at_ms END WHERE experiment_id=?1", params![experiment_id, request.status, now, ended]).map_err(db_error)?;
@@ -985,6 +988,64 @@ impl JournalStore {
             let outcome_id = format!("outcome-{}-{}", now, unique_suffix());
             transaction.execute("INSERT INTO experiment_outcomes(outcome_id,experiment_id,summary,evidence_state,recorded_at_ms) VALUES(?1,?2,?3,?4,?5)", params![outcome_id, experiment_id, request.summary.trim(), request.evidence_state, now]).map_err(db_error)?;
             for item in &request.evidence { link_experiment_evidence(&transaction, experiment_id, item, "output")?; }
+            transaction.commit().map_err(db_error)
+        })
+    }
+
+    pub fn attach_experiment_evidence(
+        &self,
+        experiment_id: &str,
+        evidence: &[EvidenceInput],
+    ) -> Result<(), String> {
+        if evidence.is_empty() {
+            return Err("select at least one authentic output evidence record".into());
+        }
+        self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            let exists: Option<String> = transaction
+                .query_row(
+                    "SELECT experiment_id FROM research_experiments WHERE experiment_id=?1",
+                    params![experiment_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_error)?;
+            if exists.is_none() {
+                return Err("experiment was not found".into());
+            }
+            for item in evidence {
+                if !source_is_output_available(&transaction, &item.source_type, &item.source_id)? {
+                    return Err(format!(
+                        "output evidence {}:{} is missing, incomplete, synthetic, or not eligible",
+                        item.source_type, item.source_id
+                    ));
+                }
+                let already_linked: i64 = transaction
+                    .query_row(
+                        "SELECT COUNT(*) FROM experiment_evidence WHERE experiment_id=?1 AND role='output' AND source_type=?2 AND source_id=?3",
+                        params![experiment_id, item.source_type, item.source_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                if already_linked != 0 {
+                    return Err(format!(
+                        "output evidence {}:{} is already attached",
+                        item.source_type, item.source_id
+                    ));
+                }
+                transaction
+                    .execute(
+                        "INSERT INTO experiment_evidence(experiment_id,role,source_type,source_id) VALUES(?1,'output',?2,?3)",
+                        params![experiment_id, item.source_type, item.source_id],
+                    )
+                    .map_err(db_error)?;
+            }
+            transaction
+                .execute(
+                    "INSERT INTO experiment_history(experiment_id,event_type,note,created_at_ms) VALUES(?1,'output_attached',?2,?3)",
+                    params![experiment_id, format!("Attached {} authentic output record(s) after user review.", evidence.len()), now_ms()],
+                )
+                .map_err(db_error)?;
             transaction.commit().map_err(db_error)
         })
     }
@@ -1276,6 +1337,7 @@ fn validate_experiment_request(request: &CreateExperimentRequest) -> Result<(), 
     if !request.planned_settings.is_object() {
         return Err("planned settings must be an object".into());
     }
+    validate_planned_settings(request.template_id.as_deref(), &request.planned_settings)?;
     for (label, value, limit) in [
         ("question", &request.question, 2000),
         ("purpose", &request.purpose, 4000),
@@ -1295,6 +1357,72 @@ fn validate_experiment_request(request: &CreateExperimentRequest) -> Result<(), 
     }
     if request.notes.len() > 4000 {
         return Err("experiment notes must be at most 4000 characters".into());
+    }
+    Ok(())
+}
+
+fn validate_planned_settings(
+    template_id: Option<&str>,
+    settings: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(object) = settings.as_object() else {
+        return Err("planned settings must be an object".into());
+    };
+    let allowed: &[&str] = match template_id {
+        Some("focused-iq-capture") => &["centerFrequencyHz", "durationSeconds", "sampleRateHz"],
+        Some("repeat-bounded-survey") | Some("overlapping-window-survey") => &[
+            "startFrequencyHz",
+            "endFrequencyHz",
+            "dwellSeconds",
+            "passes",
+            "sampleRateHz",
+        ],
+        Some("laboratory-replay") | Some("before-after-review") | Some("manual") | None => &[],
+        Some(_) => &[],
+    };
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!(
+            "planned setting is not supported for this workflow: {key}"
+        ));
+    }
+    for key in object.keys() {
+        let value = object
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| format!("planned setting {key} must be a non-negative integer"))?;
+        match key.as_str() {
+            "durationSeconds" if !matches!(value, 1 | 5 | 10) => {
+                return Err("I/Q duration must be 1, 5, or 10 seconds".into());
+            }
+            "sampleRateHz" if value != 1_024_000 => {
+                return Err("only the verified 1.024 MS/s rate is supported".into());
+            }
+            "passes" if !(1..=4).contains(&value) => {
+                return Err("survey passes must be between 1 and 4".into());
+            }
+            "dwellSeconds" if !(1..=16).contains(&value) => {
+                return Err("survey dwell must be between 1 and 16 seconds".into());
+            }
+            "centerFrequencyHz" if !(1..=6_000_000_000).contains(&value) => {
+                return Err("capture center frequency must be between 1 Hz and 6 GHz".into());
+            }
+            "startFrequencyHz" | "endFrequencyHz" if value == 0 => {
+                return Err(format!("planned setting {key} must be greater than zero"));
+            }
+            _ => {}
+        }
+    }
+    if let (Some(start), Some(end)) = (
+        object
+            .get("startFrequencyHz")
+            .and_then(serde_json::Value::as_u64),
+        object
+            .get("endFrequencyHz")
+            .and_then(serde_json::Value::as_u64),
+    ) {
+        if end <= start || end - start > 16_000_000 {
+            return Err("planned survey range must be increasing and at most 16 MHz".into());
+        }
     }
     Ok(())
 }
@@ -1343,6 +1471,20 @@ fn source_is_available(
     })
 }
 
+fn source_is_output_available(
+    connection: &Connection,
+    source_type: &str,
+    source_id: &str,
+) -> Result<bool, String> {
+    Ok(match source_type {
+        "lab_capture" => source_is_available(connection, source_type, source_id)?,
+        "survey_candidate" => connection.query_row("SELECT COUNT(*) FROM survey_candidates c JOIN sessions s ON s.run_id=c.run_id WHERE c.candidate_id=?1 AND s.source_kind='rf_survey_live' AND s.outcome='ended'", params![source_id], |r| r.get::<_, i64>(0)).map_err(db_error)? == 1,
+        "journal_session" => connection.query_row("SELECT COUNT(*) FROM sessions WHERE run_id=?1 AND outcome='ended'", params![source_id], |r| r.get::<_, i64>(0)).map_err(db_error)? == 1,
+        "observation" => connection.query_row("SELECT COUNT(*) FROM observations o JOIN sessions s ON s.run_id=o.session_id WHERE o.observation_id=?1 AND o.source_kind='rtl_433_live' AND s.outcome='ended'", params![source_id], |r| r.get::<_, i64>(0)).map_err(db_error)? == 1,
+        _ => false,
+    })
+}
+
 fn link_experiment_evidence(
     transaction: &Transaction<'_>,
     experiment_id: &str,
@@ -1355,11 +1497,31 @@ fn link_experiment_evidence(
     ) {
         return Err("unsupported experiment evidence role".into());
     }
-    if !source_is_available(transaction, &item.source_type, &item.source_id)? {
+    let eligible = if role == "output" {
+        source_is_output_available(transaction, &item.source_type, &item.source_id)?
+    } else {
+        source_is_available(transaction, &item.source_type, &item.source_id)?
+    };
+    if !eligible {
         return Err(format!(
             "authentic evidence {}:{} was not found or is not eligible",
             item.source_type, item.source_id
         ));
+    }
+    if role == "output" {
+        let already_linked: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM experiment_evidence WHERE experiment_id=?1 AND source_type=?2 AND source_id=?3",
+                params![experiment_id, item.source_type, item.source_id],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        if already_linked != 0 {
+            return Err(format!(
+                "output evidence {}:{} is already attached or was used as motivation",
+                item.source_type, item.source_id
+            ));
+        }
     }
     transaction.execute("INSERT OR IGNORE INTO experiment_evidence(experiment_id,role,source_type,source_id) VALUES(?1,?2,?3,?4)", params![experiment_id, role, item.source_type, item.source_id]).map_err(db_error)?;
     Ok(())
@@ -2302,6 +2464,20 @@ pub async fn record_experiment_outcome(
     })
     .await
     .map_err(|e| format!("experiment write worker failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn attach_experiment_evidence(
+    state: State<'_, JournalStore>,
+    experiment_id: String,
+    evidence: Vec<EvidenceInput>,
+) -> Result<(), String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.attach_experiment_evidence(&experiment_id, &evidence)
+    })
+    .await
+    .map_err(|e| format!("experiment evidence write worker failed: {e}"))?
 }
 #[tauri::command]
 pub async fn list_collection_specimens(
@@ -5004,6 +5180,27 @@ mod tests {
             let result = validate_experiment_request(&request);
             assert!(result.is_ok(), "{template_id}: {result:?}");
         }
+    }
+
+    #[test]
+    fn experiment_validation_accepts_only_bounded_handoff_settings() {
+        let mut request = valid_experiment_request();
+        request.template_id = Some("focused-iq-capture".into());
+        request.template_version = Some(1);
+        request.planned_settings = serde_json::json!({"centerFrequencyHz": 97_700_000, "durationSeconds": 5, "sampleRateHz": 1_024_000});
+        assert!(validate_experiment_request(&request).is_ok());
+        request.planned_settings = serde_json::json!({"command": "rtl_sdr"});
+        assert!(
+            validate_experiment_request(&request)
+                .unwrap_err()
+                .contains("not supported")
+        );
+        request.planned_settings = serde_json::json!({"durationSeconds": 2});
+        assert!(
+            validate_experiment_request(&request)
+                .unwrap_err()
+                .contains("1, 5, or 10")
+        );
     }
 
     #[test]

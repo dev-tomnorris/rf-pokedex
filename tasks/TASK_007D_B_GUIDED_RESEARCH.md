@@ -1,6 +1,6 @@
 # Task 007D-B — Guided Research and Learning
 
-**Status:** B1 and B2.1 complete and human-accepted on Omarchy. B2.2/B2.3 and B3 remain upcoming.
+**Status:** B1, B2.1 and B2.2 complete and human-accepted on Omarchy. B2.3 and B3 remain deferred.
 
 **Depends on:** accepted Task 007D-A, Task 007C bounded discovery, Task 007B
 native I/Q capture, Task 007 Laboratory, and the existing SQLite Journal and
@@ -41,10 +41,10 @@ The accepted 007D-A implementation provides:
 
 The B1 summary now synthesizes linked measurements into one investigation view.
 B2.1 adds durable reviewed experiment plans, explicit lifecycle history and
-user-reported outcomes inside the investigation view. It does not execute an
-acquisition, attach a newly produced output, compare evidence sets, rank
-recommendations, or show a specimen's complete research history; those remain
-B2.2/B2.3 and B3 work.
+user-reported outcomes inside the investigation view. B2.2 adds reviewed,
+user-started handoffs and explicit authentic output attachment without changing
+experiment status. Evidence comparison, recommendation ranking and a
+specimen's complete research history remain B2.3 and B3 work.
 
 ## B1 completion
 
@@ -95,13 +95,36 @@ rejects partial/incompatible schemas, checks foreign-key/integrity state and
 advances the version only after successful validation. Failed migration work
 remains transactional.
 
-## B2.2/B2.3 upcoming work
+## B2.2 completion — guided acquisition and evidence handoffs
 
-The following are deliberately not part of B2.1 and remain upcoming:
+B2.2 is implemented over the existing SQLite v14, Explore, native I/Q capture,
+Journal and Laboratory contracts. Saved experiments now expose bounded planned
+settings, exact source navigation and an experiment return context. Opening a
+workflow does not start the receiver; the user must explicitly authorize the
+existing Explore acquisition.
 
-- user-controlled handoffs into Explore, native I/Q capture and Laboratory;
-- effective acquisition settings, receiver ownership outcomes and authentic
-  output attachment;
+New output attachment is explicit and separate from motivation/input evidence.
+The backend validates source existence, terminal acquisition outcome,
+non-synthetic provenance and verified Laboratory integrity in a transaction. It
+rejects missing, incomplete, failed, canceled, synthetic and duplicate output
+links. Attaching an output writes the v14 `output` role and append-only history;
+it does not change experiment lifecycle status or overwrite prior links.
+
+The genuine 97.7 MHz investigation was human-tested on Omarchy. A native I/Q
+capture centered at 97,700,000 Hz opened in Laboratory with authentic sample
+data and remained distinct from experiment completion. Laboratory review also
+reported extensive sample saturation in the recent capture. This is a
+data-quality investigation item, not evidence of a transmitter identity and not
+an automatic B2.2 failure.
+
+Cancellation, receiver ownership conflicts, process failures, incomplete
+outputs and interrupted navigation remain truthful acquisition or Journal
+outcomes; they cannot be attached as completed RF output.
+
+## B2.3 deferred work
+
+The following remain deliberately deferred to B2.3:
+
 - context-aware recommendation suppression/prioritization after repeated
   attempts; and
 - bounded before/after evidence comparisons with explicit comparable fields and
@@ -639,8 +662,8 @@ records or establish signal identity.
    source links.
 3. B2.1 reviewed experiment templates, durable plans and user-reported
    lifecycle outcomes.
-4. B2.2/B2.3 handoffs, authentic output attachment and derived before/after
-   comparison.
+4. B2.2 handoffs and authentic output attachment.
+5. B2.3 derived before/after comparison.
 
 This order produces learning value before adding acquisition lifecycle risk and
 lets the human reviewer validate the explanation vocabulary against both
@@ -712,12 +735,13 @@ B1's claim vocabulary, deterministic summary semantics, migration impact and
 historical acceptance flows were reviewed and accepted on Omarchy. B2.1's
 claim vocabulary, initial template catalog, v14 migration shape and
 user-authored lifecycle were separately validated and accepted on Omarchy.
-B2.2/B2.3 still require their own review gate for controlled handoffs,
-comparison semantics and authentic output attachment.
+B2.2 controlled handoffs and authentic output attachment were human-tested on
+Omarchy against the genuine 97.7 MHz investigation. B2.3 comparison semantics
+remain separately deferred and require their own review gate.
 
-## Remaining B2.2/B2.3 work
+## Remaining B2.3 work
 
-B2.1 is complete. The next bounded design and implementation work must address:
+B2.2 is complete. The next bounded design and implementation work must address:
 
 - context-aware experiment prioritization based on the current evidence and
   unresolved question, rather than a static list that treats every suggestion
@@ -725,13 +749,12 @@ B2.1 is complete. The next bounded design and implementation work must address:
 - suppressing or explaining recommendations for experiments already completed,
   including repeat attempts whose outcome was empty, partial, failed or
   inconclusive;
-- requested/effective settings, ownership conflicts, limitations and explicit
-  user attachment of authentic outputs;
 - comparison of new measurements with earlier evidence using only comparable
   stored fields, while explicitly avoiding any implication that the records
   came from the same physical transmitter.
 
-B2.2/B2.3 must continue to use the existing bounded Explore, native I/Q capture
-and Laboratory workflows. They must not add automatic acquisition, identity,
-confidence scoring, or conclusions. B3 Collection progression remains
-deferred until that boundary is separately reviewed.
+B2.3 must continue to use the existing bounded Explore, native I/Q capture and
+Laboratory workflows. It must not add automatic acquisition, identity,
+confidence scoring, or conclusions. B3 Collection progression remains deferred
+until that boundary is separately reviewed. No LLM or satellite integration is
+part of B2.2.

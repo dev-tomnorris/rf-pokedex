@@ -30,11 +30,12 @@ import { analyzeLabCapture, correctLabCaptureParameters, importLabFiles as impor
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { IQ_SAMPLE_RATE_HZ, NOAA_TUNING_FREQUENCY_HZ, startIqCapture, stopIqCapture, type CaptureEvent, type CaptureState } from "./iqCapture";
 import { proposeCaptureCenter, startDiscoverySurvey, stopDiscoverySurvey, type SurveyCandidate, type SurveyEvent, type SurveyWindow } from "./discovery";
-import { addResearchEntry, archiveInvestigation, createCollectionSpecimen, createExperiment, createInvestigation, getInvestigation, linkInvestigationEvidence, listCollectionSpecimens, listInvestigationEvidence, listInvestigations, recordExperimentOutcome, updateInvestigation, type CollectionSpecimen, type EvidenceInput, type EvidenceReference, type Investigation, type InvestigationDetail, type EntryType, type IdentityStatus, type HypothesisStatus, type ResearchSummary, type ResearchSummaryCitation, type ResearchSummaryItem, type ResearchExperiment, type ExperimentStatus } from "./research";
+import { addResearchEntry, archiveInvestigation, attachExperimentEvidence, createCollectionSpecimen, createExperiment, createInvestigation, getInvestigation, linkInvestigationEvidence, listCollectionSpecimens, listInvestigationEvidence, listInvestigations, recordExperimentOutcome, updateInvestigation, type CollectionSpecimen, type EvidenceInput, type EvidenceReference, type Investigation, type InvestigationDetail, type EntryType, type IdentityStatus, type HypothesisStatus, type ResearchSummary, type ResearchSummaryCitation, type ResearchSummaryItem, type ResearchExperiment, type ExperimentStatus } from "./research";
 
 type View = "explore" | "laboratory" | "collection" | "journal" | "investigations";
 type ReceiverStatus = "idle" | "loading" | "ready" | "error";
 type SurveyProfile = "fm_broadcast" | "noaa_weather" | "manual";
+type ResearchReturnContext = { investigationId: string; experimentId?: string };
 
 const NOAA_CHANNELS_HZ = [162_400_000, 162_425_000, 162_450_000, 162_475_000, 162_500_000, 162_525_000, 162_550_000];
 const SURVEY_PROFILES: Record<SurveyProfile, { label: string; start: string; end: string; dwell: string; note: string }> = {
@@ -197,6 +198,7 @@ function App() {
   const [investigationEvidence, setInvestigationEvidence] = useState<EvidenceReference[]>([]);
   const [investigationError, setInvestigationError] = useState<string | null>(null);
   const [collectionSpecimens, setCollectionSpecimens] = useState<CollectionSpecimen[]>([]);
+  const [researchReturnContext, setResearchReturnContext] = useState<ResearchReturnContext | null>(null);
   const liveRunRef = useRef<string | null>(null);
   const captureRunRef = useRef<string | null>(null);
   const captureTerminalRunRef = useRef<string | null>(null);
@@ -297,6 +299,33 @@ function App() {
       await analyzeLab(capture, 1024, "hann", 0);
     } catch (error) {
       setLabError(laboratoryErrorMessage(error));
+    }
+  };
+  const openResearchCapture = async (captureId: string, context: ResearchReturnContext) => {
+    setResearchReturnContext(context);
+    await openCapturedLab(captureId);
+  };
+  const openResearchJournal = async (runId: string, context: ResearchReturnContext) => {
+    setResearchReturnContext(context);
+    try { setSelectedRunId(runId); setJournalDetail(await getJournalSession(runId)); setJournalError(null); setView("journal"); }
+    catch (error) { setJournalError(journalErrorMessage(error)); }
+  };
+  const returnToResearch = async () => {
+    if (!researchReturnContext) return;
+    try { setInvestigationDetail(await getInvestigation(researchReturnContext.investigationId)); setInvestigationError(null); setView("investigations"); }
+    catch (error) { setInvestigationError(journalErrorMessage(error)); }
+  };
+  const beginExperimentHandoff = (experiment: ResearchExperiment) => {
+    const settings = experiment.plannedSettings;
+    setResearchReturnContext({ investigationId: experiment.investigationId, experimentId: experiment.experimentId });
+    if (experiment.templateId === "focused-iq-capture" && typeof settings.centerFrequencyHz === "number") {
+      setExpeditionMode("iq"); setCaptureFrequency(String(settings.centerFrequencyHz));
+      if (settings.durationSeconds === 1 || settings.durationSeconds === 5 || settings.durationSeconds === 10) setCaptureDuration(settings.durationSeconds);
+      setView("explore");
+    } else if ((experiment.templateId === "repeat-bounded-survey" || experiment.templateId === "overlapping-window-survey") && typeof settings.startFrequencyHz === "number" && typeof settings.endFrequencyHz === "number") {
+      setExpeditionMode("survey"); setSurveyRange({ start: String(settings.startFrequencyHz), end: String(settings.endFrequencyHz), dwell: String(settings.dwellSeconds ?? 1), passes: String(settings.passes ?? 1) }); setView("explore");
+    } else {
+      setView("laboratory");
     }
   };
   const importLabFiles = async (metadataPath?: string, dataPath?: string, rawFormat?: string, rawRate?: number, center?: number) => {
@@ -635,7 +664,7 @@ function App() {
              />
           </>
          )}
-        {view === "laboratory" && <Laboratory captures={labCaptures} analysis={labAnalysis} loading={labLoading} error={labError} onDemo={() => void openLabDemo()} onImport={importLabFiles} onAnalyze={(capture, fft, window, start, hop) => void analyzeLab(capture, fft, window, start, hop)} onSave={async (capture, title, notes) => { const saved = await saveLabCaptureNotes(capture.captureId, title, notes); setLabAnalysis((current) => current ? { ...current, capture: saved } : current); setLabCaptures((current) => current.map((item) => item.captureId === saved.captureId ? saved : item)); }} onCorrect={async (capture, rate, center, reason) => { const corrected = await correctLabCaptureParameters(capture.captureId, rate, center, reason); setLabCaptures((current) => current.map((item) => item.captureId === corrected.captureId ? corrected : item)); return corrected; }} />}
+         {view === "laboratory" && <Laboratory captures={labCaptures} analysis={labAnalysis} loading={labLoading} error={labError} returnContext={researchReturnContext} onReturn={returnToResearch} onDemo={() => void openLabDemo()} onImport={importLabFiles} onAnalyze={(capture, fft, window, start, hop) => void analyzeLab(capture, fft, window, start, hop)} onSave={async (capture, title, notes) => { const saved = await saveLabCaptureNotes(capture.captureId, title, notes); setLabAnalysis((current) => current ? { ...current, capture: saved } : current); setLabCaptures((current) => current.map((item) => item.captureId === saved.captureId ? saved : item)); }} onCorrect={async (capture, rate, center, reason) => { const corrected = await correctLabCaptureParameters(capture.captureId, rate, center, reason); setLabCaptures((current) => current.map((item) => item.captureId === corrected.captureId ? corrected : item)); return corrected; }} />}
          {view === "collection" && (
           <Collection
             discoveries={discoveries}
@@ -651,15 +680,17 @@ function App() {
              onRefresh={() => { void Promise.all([listDiscoveries(), listCollectionSpecimens()]).then(([items, specimens]) => { setDiscoveries(items); setCollectionSpecimens(specimens); }); }}
            />
          )}
-         {view === "investigations" && <Investigations investigations={investigations} specimens={collectionSpecimens} detail={investigationDetail} evidence={investigationEvidence} error={investigationError} onSelect={async (id) => { try { setInvestigationDetail(await getInvestigation(id)); setInvestigationError(null); } catch (error) { setInvestigationError(journalErrorMessage(error)); } }} onCreated={async () => { setInvestigations(await listInvestigations()); setInvestigationsLoaded(true); }} onRefresh={async () => { setInvestigations(await listInvestigations()); setInvestigationEvidence(await listInvestigationEvidence()); }} onCollection={async (request) => { await createCollectionSpecimen(request); setCollectionSpecimens(await listCollectionSpecimens()); }} onOpenCollection={() => setView("collection")} onOpenJournal={async (runId) => { try { setSelectedRunId(runId); setJournalDetail(await getJournalSession(runId)); setJournalError(null); setView("journal"); } catch (error) { setJournalError(journalErrorMessage(error)); } }} onOpenSurvey={async (runId) => { try { setSelectedRunId(runId); setJournalDetail(await getJournalSession(runId)); setJournalError(null); setView("journal"); } catch (error) { setJournalError(journalErrorMessage(error)); } }} onOpenCapture={async (captureId) => { try { const captures = await listLabCaptures(); setLabCaptures(captures); const capture = captures.find((item) => item.captureId === captureId); if (!capture) throw new Error("The linked Laboratory capture is missing."); setView("laboratory"); await analyzeLab(capture, 1024, "hann", 0); } catch (error) { setLabError(laboratoryErrorMessage(error)); } }} />}
+          {view === "investigations" && <Investigations investigations={investigations} specimens={collectionSpecimens} detail={investigationDetail} evidence={investigationEvidence} error={investigationError} onSelect={async (id) => { try { setInvestigationDetail(await getInvestigation(id)); setInvestigationError(null); } catch (error) { setInvestigationError(journalErrorMessage(error)); } }} onCreated={async () => { setInvestigations(await listInvestigations()); setInvestigationsLoaded(true); }} onRefresh={async () => { setInvestigations(await listInvestigations()); setInvestigationEvidence(await listInvestigationEvidence()); }} onCollection={async (request) => { await createCollectionSpecimen(request); setCollectionSpecimens(await listCollectionSpecimens()); }} onOpenCollection={() => setView("collection")} onOpenJournal={(runId, context) => void openResearchJournal(runId, context ?? { investigationId: investigationDetail?.investigation.investigationId ?? "" })} onOpenSurvey={(runId, context) => void openResearchJournal(runId, context ?? { investigationId: investigationDetail?.investigation.investigationId ?? "" })} onOpenCapture={(captureId, context) => void openResearchCapture(captureId, context ?? { investigationId: investigationDetail?.investigation.investigationId ?? "" })} onHandoff={beginExperimentHandoff} />}
         {view === "journal" && (
           <Journal
             result={result}
             sessions={journalSessions}
             loading={journalLoading}
             error={journalError}
-            detail={journalDetail}
-            selectedRunId={selectedRunId}
+             detail={journalDetail}
+             selectedRunId={selectedRunId}
+             returnContext={researchReturnContext}
+             onReturn={returnToResearch}
              onOpenSession={async (runId) => {
               try { setSelectedRunId(runId); setJournalDetail(await getJournalSession(runId)); setJournalError(null); }
               catch (error) { setJournalError(journalErrorMessage(error)); }
@@ -710,9 +741,10 @@ function NavItem({
 }
 
 function Laboratory({
-  captures, analysis, loading, error, onDemo, onImport, onAnalyze, onSave, onCorrect,
+  captures, analysis, loading, error, returnContext, onReturn, onDemo, onImport, onAnalyze, onSave, onCorrect,
 }: {
   captures: LabCapture[]; analysis: LabAnalysis | null; loading: boolean; error: string | null; onDemo: () => void;
+  returnContext: ResearchReturnContext | null; onReturn: () => void;
   onImport: (metadataPath?: string, dataPath?: string, rawFormat?: string, rawRate?: number, center?: number) => void;
   onAnalyze: (capture: LabCapture, fft: number, window: string, start: number, hop?: number) => void;
   onSave: (capture: LabCapture, title: string, notes: string) => Promise<void>;
@@ -744,7 +776,7 @@ function Laboratory({
     if (typeof data === "string") onImport(undefined, data, rawFormat, Number(rawRate), center ? Number(center) : undefined);
   };
   return <div className="page laboratory-page">
-    <div className="page-heading"><div><p className="eyebrow">OFFLINE DSP / TASK 007</p><h1>Laboratory.</h1><p className="lede">Inspect actual complex samples with repeatable transforms. This workspace never acquires live RF.</p></div><div className="heading-mark" aria-hidden="true"><span>MEASURE / REPLAY</span><b>⌬</b></div></div>
+     <div className="page-heading"><div><p className="eyebrow">OFFLINE DSP / TASK 007</p><h1>Laboratory.</h1><p className="lede">Inspect actual complex samples with repeatable transforms. This workspace never acquires live RF.</p></div><div>{returnContext && <button className="secondary-button" onClick={onReturn}>Return to experiment</button>}<div className="heading-mark" aria-hidden="true"><span>MEASURE / REPLAY</span><b>⌬</b></div></div></div>
     <div className="notice lab-notice"><div className="notice-icon">i</div><div><strong>Measured data stays separate from interpretation.</strong><p>I/Q is a pair of sampled components. The FFT turns a selected time window into frequency bins; the waterfall repeats that calculation over actual sample times. Levels are relative dB, not calibrated dBm or SNR.</p></div></div>
     <section className="lab-import-grid" aria-label="Laboratory import controls">
       <article className="lab-card"><p className="eyebrow">OPEN EVIDENCE</p><h2>Import a recording</h2><p>Choose <strong>SigMF</strong> when you have a <code>.sigmf-meta</code> JSON file and its matching <code>.sigmf-data</code> file. The metadata supplies the datatype, sample rate and optional center frequency; the paired-data picker does not accept standalone <code>.iq</code> files.</p><p>Choose <strong>raw IQ</strong> for a standalone recording such as <code>noaa_test.iq</code>. Raw bytes are never interpreted from the extension: select the true format and enter the true sample rate and optional center frequency first.</p><div className="lab-actions"><button className="primary-button" onClick={() => void chooseSigmf()} disabled={loading}>Choose SigMF metadata <span>→</span></button><button className="secondary-button" onClick={() => void chooseRaw()} disabled={loading}>Choose raw IQ (.iq supported)</button></div><p className="raw-example"><strong>Expected raw example:</strong> <code>cu8</code> · <code>1,024,000 Hz</code> · center <code>162,350,000 Hz</code> when that is the known tuned center.</p><div className="raw-import-fields"><label>Raw format<select value={rawFormat} onChange={(event) => setRawFormat(event.target.value)}><option value="cu8">cu8 · unsigned 8-bit IQ</option><option value="cf32_le">cf32_le · float32 IQ</option></select></label><label>Rate (Hz)<input type="number" min="1" value={rawRate} onChange={(event) => setRawRate(event.target.value)} /></label><label>Center (Hz, optional)<input type="number" value={center} onChange={(event) => setCenter(event.target.value)} placeholder="unknown" /></label></div></article>
@@ -1586,7 +1618,11 @@ function ExperimentPlanner({ detail, onRefresh, onSelect, onFeedback }: { detail
   const savePlan = async () => {
     setSaving(true);
     try {
-      const id = await createExperiment(detail.investigation.investigationId, { templateId, templateVersion: templateId ? 1 : undefined, question, purpose, method, expectedObservations: expected, limitations, notes, plannedSettings: {}, evidence: availableLinked.map((item) => item) });
+       const surveySource = detail.evidence.find((item) => item.sourceType === "journal_session" && item.surveyRunId && item.rangeStartHz != null && item.rangeEndHz != null);
+       const surveyStart = detail.investigation.rangeStartHz ?? surveySource?.rangeStartHz;
+       const surveyEnd = detail.investigation.rangeEndHz ?? surveySource?.rangeEndHz;
+       const plannedSettings = templateId === "focused-iq-capture" && detail.investigation.frequencyHz ? { centerFrequencyHz: detail.investigation.frequencyHz, durationSeconds: 5, sampleRateHz: IQ_SAMPLE_RATE_HZ } : templateId && ["repeat-bounded-survey", "overlapping-window-survey"].includes(templateId) && surveyStart != null && surveyEnd != null ? { startFrequencyHz: surveyStart, endFrequencyHz: surveyEnd, dwellSeconds: 1, passes: 1, sampleRateHz: IQ_SAMPLE_RATE_HZ } : {};
+       const id = await createExperiment(detail.investigation.investigationId, { templateId, templateVersion: templateId ? 1 : undefined, question, purpose, method, expectedObservations: expected, limitations, notes, plannedSettings, evidence: availableLinked.map((item) => item) });
       setShowPlan(false); await onRefresh(); onSelect(detail.investigation.investigationId); onFeedback(`Experiment plan ${id} saved. It is a plan, not a measurement.`);
     } catch (error) { onFeedback(journalErrorMessage(error)); } finally { setSaving(false); }
   };
@@ -1605,14 +1641,42 @@ function summaryRecommendations(recommendations: ResearchSummary["recommendation
   return recommendations.filter((recommendation) => recommendation.recommendationId !== "before-after-comparison");
 }
 
-function Investigations({ investigations, specimens, detail, evidence, error, onSelect, onCreated, onRefresh, onCollection, onOpenCollection, onOpenJournal, onOpenSurvey, onOpenCapture }: {
+function ExperimentHandoffs({ detail, evidence, onRefresh, onSelect, onFeedback, onOpenJournal, onOpenSurvey, onOpenCapture, onHandoff }: {
+  detail: InvestigationDetail; evidence: EvidenceReference[]; onRefresh: () => Promise<void>; onSelect: (id: string) => void; onFeedback: (message: string) => void;
+  onOpenJournal: (runId: string, context: ResearchReturnContext) => void; onOpenSurvey: (runId: string, context: ResearchReturnContext) => void; onOpenCapture: (captureId: string, context: ResearchReturnContext) => void; onHandoff: (experiment: ResearchExperiment) => void;
+}) {
+  const [selected, setSelected] = useState<ResearchExperiment | null>(null);
+  const [review, setReview] = useState<ResearchExperiment | null>(null);
+  const [outputs, setOutputs] = useState<EvidenceInput[]>([]);
+  const [saving, setSaving] = useState(false);
+  const experiments = detail.experiments ?? [];
+  const outputCandidates = evidence.filter((item) => item.available && ["lab_capture", "survey_candidate", "journal_session", "observation"].includes(item.sourceType) && !selected?.evidence.some((link) => link.role === "output" && link.sourceType === item.sourceType && link.sourceId === item.sourceId));
+  const supportsHandoff = (experiment: ResearchExperiment) => (experiment.templateId === "focused-iq-capture" && typeof experiment.plannedSettings.centerFrequencyHz === "number" && [1, 5, 10].includes(Number(experiment.plannedSettings.durationSeconds)) && experiment.plannedSettings.sampleRateHz === IQ_SAMPLE_RATE_HZ) || ((experiment.templateId === "repeat-bounded-survey" || experiment.templateId === "overlapping-window-survey") && typeof experiment.plannedSettings.startFrequencyHz === "number" && typeof experiment.plannedSettings.endFrequencyHz === "number");
+  const toggle = (item: EvidenceReference) => setOutputs((current) => current.some((value) => value.sourceType === item.sourceType && value.sourceId === item.sourceId) ? current.filter((value) => value.sourceType !== item.sourceType || value.sourceId !== item.sourceId) : [...current, { sourceType: item.sourceType, sourceId: item.sourceId }]);
+  const attach = async () => {
+    if (!selected || !outputs.length) return;
+    setSaving(true);
+    try { await attachExperimentEvidence(selected.experimentId, outputs); setSelected(null); setOutputs([]); await onRefresh(); onSelect(detail.investigation.investigationId); onFeedback("Authentic output attached after explicit review. Experiment lifecycle remains unchanged."); }
+    catch (error) { onFeedback(journalErrorMessage(error)); } finally { setSaving(false); }
+  };
+  const openSource = (item: EvidenceReference, experiment: ResearchExperiment) => {
+    const context = { investigationId: detail.investigation.investigationId, experimentId: experiment.experimentId };
+    if (item.sourceType === "lab_capture") onOpenCapture(item.sourceId, context);
+    else if (item.surveyRunId) onOpenSurvey(item.surveyRunId, context);
+    else if (item.journalRunId) onOpenJournal(item.journalRunId, context);
+  };
+  return <section className="lab-card experiments-section" aria-labelledby="handoffs-title"><div className="section-heading"><div><p className="eyebrow">GUIDED EXECUTION / B2.2</p><h2 id="handoffs-title">Handoffs and evidence</h2></div></div><p className="lab-footnote">A handoff only prefills an existing bounded workflow. Review the proposed settings, then start the receiver yourself. Opening Laboratory is review, not a new measurement.</p>{experiments.length === 0 ? <p className="muted-text">Save a reviewed plan before starting a handoff.</p> : <div className="experiment-list">{experiments.map((experiment) => <article className="experiment-card" key={experiment.experimentId}><div className="experiment-card-header"><div><span className={`experiment-status status-${experiment.status}`}>{experiment.status.replaceAll("_", " ")}</span><strong>{experiment.question}</strong></div><code>{experiment.experimentId}</code></div><div className="experiment-actions"><button className="secondary-button" onClick={() => setReview(experiment)} disabled={!supportsHandoff(experiment)}>Review proposed workflow</button><button className="secondary-button" onClick={() => { setSelected(experiment); setOutputs([]); }}>Attach result</button></div>{!supportsHandoff(experiment) && <p className="lab-footnote">This saved plan has no safely mapped settings for an existing workflow. Review or edit the plan instead of guessing a receiver request.</p>}{experiment.evidence.filter((item) => item.role === "output").map((item) => { const source = evidence.find((candidate) => candidate.sourceType === item.sourceType && candidate.sourceId === item.sourceId); return <p className="lab-footnote" key={`${item.sourceType}:${item.sourceId}`}>Output: <button className="text-button" onClick={() => source && openSource(source, experiment)}>{item.sourceType}:{item.sourceId}</button>{!item.available && " · unavailable"}</p>; })}</article>)}</div>}{review && <div className="detail-backdrop" role="presentation" onClick={() => setReview(null)}><aside className="detail-sheet composer-sheet" role="dialog" aria-modal="true" aria-labelledby="handoff-review-title" onClick={(event) => event.stopPropagation()}><button className="close-button" onClick={() => setReview(null)} aria-label="Close handoff review">×</button><p className="eyebrow">REVIEW BEFORE START</p><h2 id="handoff-review-title">{review.templateId?.replaceAll("-", " ")}</h2><p>{review.question}</p><p className="lab-footnote">Requested planned settings are shown as stored. The destination validates effective settings again. No receiver starts until the next button is pressed in Explore.</p><pre>{JSON.stringify(review.plannedSettings, null, 2)}</pre><button className="primary-button" onClick={() => { setReview(null); onHandoff(review); }}>Open existing workflow</button></aside></div>}{selected && <div className="detail-backdrop" role="presentation" onClick={() => setSelected(null)}><aside className="detail-sheet evidence-picker-sheet" role="dialog" aria-modal="true" aria-labelledby="experiment-output-title" onClick={(event) => event.stopPropagation()}><div className="picker-header"><div><p className="eyebrow">AUTHENTIC OUTPUT / REVIEW</p><h2 id="experiment-output-title">Attach result</h2><p className="detail-lede">Only persisted non-synthetic records with successful terminal evidence are eligible. This does not complete the experiment.</p></div><button className="close-button" onClick={() => setSelected(null)} aria-label="Close output picker">×</button></div><div className="picker-results">{outputCandidates.slice(0, 60).map((item) => <label className="picker-result" key={`${item.sourceType}:${item.sourceId}`}><input type="checkbox" checked={outputs.some((value) => value.sourceType === item.sourceType && value.sourceId === item.sourceId)} onChange={() => toggle(item)} /><span><strong>{item.sourceType.replaceAll("_", " ")}</strong> {item.title}<small>{item.sourceId} · {item.summary}</small></span></label>)}</div><button className="primary-button" onClick={() => void attach()} disabled={saving || !outputs.length}>Confirm attachment</button></aside></div>}</section>;
+}
+
+function Investigations({ investigations, specimens, detail, evidence, error, onSelect, onCreated, onRefresh, onCollection, onOpenCollection, onOpenJournal, onOpenSurvey, onOpenCapture, onHandoff }: {
   investigations: Investigation[]; specimens: CollectionSpecimen[]; detail: InvestigationDetail | null; evidence: EvidenceReference[]; error: string | null;
   onSelect: (id: string) => void; onCreated: () => Promise<void>; onRefresh: () => Promise<void>;
   onCollection: (request: { name: string; identityStatus: "unidentified" | "tentative"; notes?: string; classification?: string; investigationId?: string; evidence: EvidenceInput[] }) => Promise<void>;
   onOpenCollection: () => void;
-  onOpenJournal: (runId: string) => void;
-  onOpenSurvey: (runId: string) => void;
-  onOpenCapture: (captureId: string) => void;
+  onOpenJournal: (runId: string, context?: ResearchReturnContext) => void;
+  onOpenSurvey: (runId: string, context?: ResearchReturnContext) => void;
+  onOpenCapture: (captureId: string, context?: ResearchReturnContext) => void;
+  onHandoff: (experiment: ResearchExperiment) => void;
 }) {
   const [showCreate, setShowCreate] = useState(false);
   const [title, setTitle] = useState("Activity near 97.7 MHz");
@@ -1669,10 +1733,11 @@ function Investigations({ investigations, specimens, detail, evidence, error, on
   const evidenceDate = (timestamp: number | null) => timestamp ? new Date(timestamp).toLocaleDateString() : "date unknown";
   const openEvidence = (item: EvidenceReference) => {
     if (!item.available) return;
-    if (item.sourceType === "lab_capture") onOpenCapture(item.sourceId);
-    else if (item.sourceType === "survey_candidate" && item.surveyRunId) onOpenSurvey(item.surveyRunId);
-    else if (item.sourceType === "journal_session") onOpenJournal(item.journalRunId ?? item.sourceId);
-    else if (item.sourceType === "observation" && item.journalRunId) onOpenJournal(item.journalRunId);
+     const context = { investigationId: detail!.investigation.investigationId };
+     if (item.sourceType === "lab_capture") onOpenCapture(item.sourceId, context);
+     else if (item.sourceType === "survey_candidate" && item.surveyRunId) onOpenSurvey(item.surveyRunId, context);
+     else if (item.sourceType === "journal_session") onOpenJournal(item.journalRunId ?? item.sourceId, context);
+     else if (item.sourceType === "observation" && item.journalRunId) onOpenJournal(item.journalRunId, context);
   };
   const evidenceIsNavigable = (item: EvidenceReference) => item.available && (item.sourceType === "lab_capture" || (item.sourceType === "survey_candidate" && Boolean(item.surveyRunId)) || item.sourceType === "journal_session" || (item.sourceType === "observation" && Boolean(item.journalRunId)));
   const openSummaryCitation = (citation: ResearchSummaryCitation) => {
@@ -1696,8 +1761,9 @@ function Investigations({ investigations, specimens, detail, evidence, error, on
    return <div className="page investigations-page"><div className="page-heading"><div><p className="eyebrow">RESEARCH NOTEBOOK / 007D-B1</p><h1>Investigations.</h1><p className="lede">Keep measured evidence, human notes and uncertainty together. Nothing here automatically identifies a transmitter.</p></div><button className="primary-button" onClick={() => setShowCreate(true)}>New investigation <span>+</span></button></div>
     {error && <div className="live-error" role="alert"><strong>Notebook read failed.</strong><span>{error}</span></div>}
      {feedback && <div className="notice" role="status"><div className="notice-icon">i</div><div>{feedback}</div></div>}
-      {detail?.researchSummary && <InvestigationGlance summary={detail.researchSummary} entries={detail.entries} />}
-      {detail && <ExperimentPlanner detail={detail} onRefresh={onRefresh} onSelect={onSelect} onFeedback={setFeedback} />}
+     {detail?.researchSummary && <InvestigationGlance summary={detail.researchSummary} entries={detail.entries} />}
+       {detail && <ExperimentPlanner detail={detail} onRefresh={onRefresh} onSelect={onSelect} onFeedback={setFeedback} />}
+       {detail && <ExperimentHandoffs detail={detail} evidence={evidence} onRefresh={onRefresh} onSelect={onSelect} onFeedback={setFeedback} onOpenJournal={onOpenJournal} onOpenSurvey={onOpenSurvey} onOpenCapture={onOpenCapture} onHandoff={onHandoff} />}
     <div className="research-layout"><section className="research-list"><div className="section-heading"><div><p className="eyebrow">HUMAN RESEARCH</p><h2>Open notebook <span className="heading-count">{investigations.length}</span></h2></div></div>{investigations.length ? investigations.map((item) => <button className={`journal-session-card ${detail?.investigation.investigationId === item.investigationId ? "selected" : ""}`} key={item.investigationId} onClick={() => onSelect(item.investigationId)}><div><strong>{item.identityStatus.toUpperCase()} · {item.archived ? "ARCHIVED" : "ACTIVE"}</strong><span>{new Date(item.updatedAtMs).toLocaleString()}</span></div><div><span>{item.title}</span><span>{item.evidenceCount} evidence · {item.entryCount} entries</span><span>{item.frequencyHz ? `${(item.frequencyHz / 1_000_000).toFixed(3)} MHz` : "frequency unknown"}</span></div><code>{item.investigationId}</code></button>) : <EmptyState title="Start with an unknown" text="Create a notebook for a real survey, capture or decoder session. Similar frequencies are not linked automatically." action="Create investigation" onAction={() => setShowCreate(true)} compact />}</section>
       <section className="research-detail">{detail ? <><div className="journal-sheet"><div className="journal-header"><div><span className="source-badge real-source-badge"><span className="source-dot" /> HUMAN RESEARCH / OFFLINE</span><h2>{detail.investigation.title}</h2><p>{detail.investigation.identityStatus} identity · updated {new Date(detail.investigation.updatedAtMs).toLocaleString()}</p></div><div><button className="text-button" onClick={() => void rename()}>Rename</button><button className="text-button" onClick={() => void archiveInvestigation(detail.investigation.investigationId, !detail.investigation.archived).then(onRefresh)}>{detail.investigation.archived ? "Restore" : "Archive"}</button></div></div>{detail.investigation.description && <p className="journal-note">{detail.investigation.description}</p>}<div className="stats-row"><Stat label="Evidence" value={detail.evidence.length} /><Stat label="Entries" value={detail.entries.length} /><Stat label="Guide" value={detail.fieldGuideVersion} /><Stat label="Identity" value="Not automatic" /></div></div>
           <section className="lab-card field-guide-panel research-summary-panel"><p className="eyebrow">FIELD GUIDE · {detail.fieldGuideVersion}</p><p className="summary-version-label">RESEARCH SUMMARY · {summary?.summaryVersion ?? detail.fieldGuideVersion}</p><h2>What did we learn?</h2>{linkedEvidence.length === 0 ? <div className="guide-empty"><strong>Attach authentic evidence to ground this guide.</strong><p>These explanations use saved survey, capture or decoder metadata. With no linked record, RF Pokédex will not manufacture a finding.</p><button className="secondary-button" onClick={() => setShowEvidencePicker(true)}>Attach evidence</button></div> : summary ? <><div className="summary-state"><span><strong>{summary.availableEvidenceCount}</strong> available evidence</span><span><strong>{summary.unavailableEvidenceCount}</strong> unavailable links</span><span><strong>{detail.investigation.identityStatus}</strong> identity state</span></div><section className="summary-group"><p className="eyebrow">WHAT WAS OBSERVED</p><h3>Measured facts</h3>{renderSummaryItems(summary.measuredFacts, "No supported measured facts are available from the linked records.")}</section><section className="summary-group"><p className="eyebrow">WHAT IT MAY SUGGEST</p><h3>Interpretations</h3>{renderSummaryItems(summary.interpretations, "No evidence-backed interpretation is applicable yet.")}</section><section className="summary-group"><p className="eyebrow">WHAT REMAINS UNCERTAIN</p><h3>Unknowns and limitations</h3>{renderSummaryItems(summary.unknowns, "No additional limitation was derived from the linked records.")}</section>{summary.conflicts.length > 0 && <section className="summary-group summary-conflicts"><p className="eyebrow">DATA REVIEW</p><h3>Conflicting metadata</h3><div className="summary-items">{summary.conflicts.map((conflict) => <article className="summary-item" key={conflict.conflictId}><div className="summary-item-heading"><h3>{conflict.field}</h3><span className="summary-reason">do not reconcile automatically</span></div><p>{conflict.statement}</p>{renderSummaryCitations(conflict.citations)}</article>)}</div></section>}<section className="summary-group"><p className="eyebrow">USEFUL NEXT STEPS</p><h3>Suggested experiments</h3>{summary.recommendations.length ? <div className="summary-items">{summary.recommendations.map((recommendation) => <article className="summary-item" key={recommendation.recommendationId}><div className="summary-item-heading"><h3>{recommendation.title}</h3><span className="summary-destination">Suggestion · {recommendation.destination}</span></div><p><strong>Question:</strong> {recommendation.question}</p><p>{recommendation.statement}</p>{renderSummaryCitations(recommendation.citations)}</article>)}</div> : <p className="muted-text">No evidence-backed next step is available yet.</p>}</section></> : <div className="guide-grid">{detail.fieldGuide.map((card) => <article key={card.ruleId}><h3>{card.title}</h3><p><strong>Measured</strong> {card.measured}</p><p><strong>May suggest</strong> {card.maySuggest}</p><p><strong>Unknown</strong> {card.unknown}</p><p><strong>Next experiment</strong> {card.nextExperiment}</p></article>)}</div>}</section>
@@ -1877,6 +1943,8 @@ function Journal({
   error,
   detail,
   selectedRunId,
+  returnContext,
+  onReturn,
   onOpenSession,
   onCreateDiscovery,
   onOpenCapture,
@@ -1889,6 +1957,8 @@ function Journal({
   error: string | null;
   detail: JournalSessionDetail | null;
   selectedRunId: string | null;
+  returnContext: ResearchReturnContext | null;
+  onReturn: () => void;
   onOpenSession: (runId: string) => void;
   onCreateDiscovery: (observations: JournalObservation[]) => void;
   onOpenCapture: (captureId: string) => void;
@@ -1900,13 +1970,13 @@ function Journal({
   return (
     <div className="page journal-page">
       <div className="page-heading">
-        <div>
+         <div>
           <p className="eyebrow">EXPEDITION LOG</p>
           <h1>Journal.</h1>
           <p className="lede">
             Sessions stay understandable when the quiet attempts count too.
           </p>
-        </div>
+         </div>{returnContext && <button className="secondary-button" onClick={onReturn}>Return to experiment</button>}
       </div>
       {error && <div className="live-error" role="alert"><strong>Journal read failed.</strong><span>{error} Live session outcomes remain separate from this read failure.</span></div>}
       {loading ? <div className="journal-sheet"><p>Reading the local journal…</p></div> : sessions.length > 0 ? <section className="journal-list" aria-label="Saved real expeditions">
