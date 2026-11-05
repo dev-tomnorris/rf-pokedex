@@ -1529,6 +1529,27 @@ button:focus-visible {
 .experiment-outcome { border-left: 3px solid #86c6b0; padding: 10px 14px; background: #11191b; }
 .experiment-history { color: #9eaca7; padding-left: 20px; line-height: 1.7; }
 .warning-callout { border: 1px solid #8b7137; background: #211d12; color: #e9d69c; padding: 12px; border-radius: 8px; }
+.comparison-selectors { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 14px 0; }
+.comparison-search { display: grid; grid-template-columns: minmax(0, 2fr) minmax(180px, 1fr); gap: 14px; margin-top: 14px; }
+.comparison-question, .comparison-result-group { border: 1px solid #304341; background: #101b1b; padding: 14px; margin-top: 14px; }
+.comparison-question p { margin: 5px 0; }
+.comparison-result-group > .eyebrow { margin: 0 0 8px; }
+.comparison-sources span { display: grid; gap: 5px; min-width: min(100%, 360px); color: #d9e4df; line-height: 1.45; }
+.comparison-sources .text-button { justify-self: start; }
+.comparison-learning-form { border: 1px solid #527b70; background: #111d1d; padding: 16px; margin-top: 16px; }
+.comparison-learning-form h3 { margin: 4px 0 8px; }
+.comparison-learning-form label { display: grid; gap: 6px; margin-top: 12px; }
+.comparison-learning-form textarea, .comparison-learning-form select { width: 100%; }
+.comparison-card { border-top: 1px solid #334443; margin-top: 18px; padding-top: 18px; }
+.comparison-sources { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; }
+.comparison-values { display: grid; gap: 8px; margin: 12px 0; }
+.comparison-values > div { display: grid; grid-template-columns: minmax(150px, .35fr) 1fr; gap: 6px 12px; padding: 10px; background: #10191b; border-left: 2px solid #86c6b0; }
+.comparison-values small { grid-column: 2; color: #aebdb7; line-height: 1.45; }
+.comparison-card details { color: #b5c1bc; line-height: 1.55; }
+.comparison-card li { margin: 5px 0; }
+.learning-record { border-left: 3px solid #86c6b0; background: #11191b; padding: 12px 14px; margin-top: 14px; }
+@media (max-width: 620px) { .comparison-selectors, .comparison-values > div { grid-template-columns: 1fr; } .comparison-values small { grid-column: 1; } }
+@media (max-width: 620px) { .comparison-search { grid-template-columns: 1fr; } }
 @media (max-width: 620px) {
   .experiment-suggestion, .experiment-card-header { align-items: stretch; flex-direction: column; }
 }

@@ -1,6 +1,6 @@
 # Task 007D-B — Guided Research and Learning
 
-**Status:** B1, B2.1 and B2.2 complete and human-accepted on Omarchy. B2.3 and B3 remain deferred.
+**Status:** B1, B2.1 and B2.2 complete and human-accepted on Omarchy. B2.3 is implemented pending its separate human acceptance gate; B3 remains deferred.
 
 **Depends on:** accepted Task 007D-A, Task 007C bounded discovery, Task 007B
 native I/Q capture, Task 007 Laboratory, and the existing SQLite Journal and
@@ -44,7 +44,7 @@ B2.1 adds durable reviewed experiment plans, explicit lifecycle history and
 user-reported outcomes inside the investigation view. B2.2 adds reviewed,
 user-started handoffs and explicit authentic output attachment without changing
 experiment status. Evidence comparison, recommendation ranking and a
-specimen's complete research history remain B2.3 and B3 work.
+specimen's complete research history remains B3 work; B2.3 comparison and learning are implemented below.
 
 ## B1 completion
 
@@ -121,14 +121,19 @@ Cancellation, receiver ownership conflicts, process failures, incomplete
 outputs and interrupted navigation remain truthful acquisition or Journal
 outcomes; they cannot be attached as completed RF output.
 
-## B2.3 deferred work
+## B2.3 implementation
 
-The following remain deliberately deferred to B2.3:
+The B2.3 slice now provides:
 
-- context-aware recommendation suppression/prioritization after repeated
-  attempts; and
-- bounded before/after evidence comparisons with explicit comparable fields and
-  no physical-transmitter identity inference.
+- a comparison workspace inside the existing experiment interface;
+- baseline/follow-up selection restricted to available authentic stored evidence;
+- deterministic property-specific assessment (`comparable`, `limited`, `not_comparable`, or `insufficient_information`);
+- stored metadata differences for frequency, Laboratory sample rate/duration, and survey-relative prominence where both values exist;
+- explicit quality, provenance, processing-parameter and missing-durable-analysis limitations;
+- deterministic next-investigation recommendations with rationale; and
+- additive v17 persistence for comparison provenance and a separate human-authored learning record.
+
+Recommendation prioritization/suppression after repeated attempts remains future work. B2.3 never changes experiment lifecycle status or infers a shared transmitter.
 
 ## Scope and non-goals
 
@@ -737,11 +742,11 @@ claim vocabulary, initial template catalog, v14 migration shape and
 user-authored lifecycle were separately validated and accepted on Omarchy.
 B2.2 controlled handoffs and authentic output attachment were human-tested on
 Omarchy against the genuine 97.7 MHz investigation. B2.3 comparison semantics
-remain separately deferred and require their own review gate.
+are implemented and remain subject to their own human review gate.
 
-## Remaining B2.3 work
+## Remaining B2.3 follow-up
 
-B2.2 is complete. The next bounded design and implementation work must address:
+B2.3's remaining bounded follow-up work is:
 
 - context-aware experiment prioritization based on the current evidence and
   unresolved question, rather than a static list that treats every suggestion
@@ -749,9 +754,9 @@ B2.2 is complete. The next bounded design and implementation work must address:
 - suppressing or explaining recommendations for experiments already completed,
   including repeat attempts whose outcome was empty, partial, failed or
   inconclusive;
-- comparison of new measurements with earlier evidence using only comparable
-  stored fields, while explicitly avoiding any implication that the records
-  came from the same physical transmitter.
+- further context-aware prioritization/suppression of already attempted
+  recommendations. Comparison and learning persistence are implemented using
+  only comparable stored fields, with no physical-transmitter implication.
 
 B2.3 must continue to use the existing bounded Explore, native I/Q capture and
 Laboratory workflows. It must not add automatic acquisition, identity,

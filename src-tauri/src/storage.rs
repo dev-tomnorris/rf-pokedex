@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-pub(crate) const SCHEMA_VERSION: i32 = 16;
+pub(crate) const SCHEMA_VERSION: i32 = 17;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -292,6 +292,48 @@ pub struct ResearchExperiment {
     pub evidence: Vec<ExperimentEvidence>,
     pub history: Vec<ExperimentHistory>,
     pub outcome: Option<ExperimentOutcome>,
+    pub comparisons: Vec<ExperimentComparison>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonValue {
+    pub property: String,
+    pub label: String,
+    pub baseline: String,
+    pub follow_up: String,
+    pub difference: Option<f64>,
+    pub unit: Option<String>,
+    pub interpretation: String,
+    pub comparable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExperimentComparison {
+    pub comparison_id: String,
+    pub experiment_id: String,
+    pub baseline: ExperimentEvidence,
+    pub follow_up: ExperimentEvidence,
+    pub assessment: String,
+    pub values: Vec<ComparisonValue>,
+    pub limitations: Vec<String>,
+    pub recommendations: Vec<String>,
+    pub algorithm_version: String,
+    pub created_at_ms: i64,
+    pub learning: Option<ExperimentLearning>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExperimentLearning {
+    pub learning_id: String,
+    pub question: String,
+    pub interpretation: String,
+    pub hypothesis_status: String,
+    pub next_investigation: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -902,6 +944,7 @@ impl JournalStore {
                     evidence: Vec::new(),
                     history: Vec::new(),
                     outcome: None,
+                    comparisons: Vec::new(),
                 })
             })
             .map_err(db_error)?;
@@ -941,6 +984,54 @@ impl JournalStore {
                 .map(|row| row.map_err(db_error))
                 .collect::<Result<Vec<_>, _>>()?;
             experiment.outcome = connection.query_row("SELECT outcome_id,summary,evidence_state,recorded_at_ms FROM experiment_outcomes WHERE experiment_id=?1 ORDER BY recorded_at_ms DESC LIMIT 1", params![experiment.experiment_id.as_str()], |row| Ok(ExperimentOutcome { outcome_id: row.get(0)?, summary: row.get(1)?, evidence_state: row.get(2)?, recorded_at_ms: row.get(3)? })).optional().map_err(db_error)?;
+            let mut comparisons = connection.prepare("SELECT comparison_id,baseline_source_type,baseline_source_id,follow_up_source_type,follow_up_source_id,assessment,values_json,limitations_json,recommendations_json,algorithm_version,created_at_ms FROM experiment_comparisons WHERE experiment_id=?1 ORDER BY created_at_ms DESC").map_err(db_error)?;
+            experiment.comparisons = comparisons
+                .query_map(params![experiment.experiment_id.as_str()], |row| {
+                    let baseline_type: String = row.get(1)?;
+                    let baseline_id: String = row.get(2)?;
+                    let follow_type: String = row.get(3)?;
+                    let follow_id: String = row.get(4)?;
+                    Ok((ExperimentComparison {
+                        comparison_id: row.get(0)?,
+                        experiment_id: experiment.experiment_id.clone(),
+                        baseline: ExperimentEvidence {
+                            role: "baseline".into(),
+                            source_type: baseline_type.clone(),
+                            source_id: baseline_id.clone(),
+                            available: source_is_available(
+                                connection,
+                                &baseline_type,
+                                &baseline_id,
+                            )
+                            .unwrap_or(false),
+                        },
+                        follow_up: ExperimentEvidence {
+                            role: "follow_up".into(),
+                            source_type: follow_type.clone(),
+                            source_id: follow_id.clone(),
+                            available: source_is_available(connection, &follow_type, &follow_id)
+                                .unwrap_or(false),
+                        },
+                        assessment: row.get(5)?,
+                        values: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default(),
+                        limitations: serde_json::from_str(&row.get::<_, String>(7)?)
+                            .unwrap_or_default(),
+                        recommendations: serde_json::from_str(&row.get::<_, String>(8)?)
+                            .unwrap_or_default(),
+                        algorithm_version: row.get(9)?,
+                        created_at_ms: row.get(10)?,
+                        learning: None,
+                    },))
+                })
+                .map_err(db_error)?
+                .map(|row| row.map_err(db_error))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(|(comparison,)| comparison)
+                .collect();
+            for comparison in &mut experiment.comparisons {
+                comparison.learning = connection.query_row("SELECT learning_id,question,interpretation,hypothesis_status,next_investigation,created_at_ms,updated_at_ms FROM experiment_learnings WHERE comparison_id=?1", params![comparison.comparison_id.as_str()], |row| Ok(ExperimentLearning { learning_id: row.get(0)?, question: row.get(1)?, interpretation: row.get(2)?, hypothesis_status: row.get(3)?, next_investigation: row.get(4)?, created_at_ms: row.get(5)?, updated_at_ms: row.get(6)? })).optional().map_err(db_error)?;
+            }
         }
         Ok(experiments)
     }
@@ -1047,6 +1138,44 @@ impl JournalStore {
                 )
                 .map_err(db_error)?;
             transaction.commit().map_err(db_error)
+        })
+    }
+
+    pub fn create_experiment_comparison(
+        &self,
+        experiment_id: &str,
+        request: &CreateExperimentComparisonRequest,
+    ) -> Result<ExperimentComparison, String> {
+        self.with_connection(|connection| {
+            let exists: Option<String> = connection.query_row("SELECT experiment_id FROM research_experiments WHERE experiment_id=?1", params![experiment_id], |row| row.get(0)).optional().map_err(db_error)?;
+            if exists.is_none() { return Err("experiment was not found".into()); }
+            let comparison = compare_evidence(connection, experiment_id, request)?;
+            let values = serde_json::to_string(&comparison.values).map_err(|error| error.to_string())?;
+            let limitations = serde_json::to_string(&comparison.limitations).map_err(|error| error.to_string())?;
+            let recommendations = serde_json::to_string(&comparison.recommendations).map_err(|error| error.to_string())?;
+            let transaction = connection.unchecked_transaction().map_err(db_error)?;
+            transaction.execute("INSERT INTO experiment_comparisons(comparison_id,experiment_id,baseline_source_type,baseline_source_id,follow_up_source_type,follow_up_source_id,assessment,values_json,limitations_json,recommendations_json,algorithm_version,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)", params![comparison.comparison_id, experiment_id, comparison.baseline.source_type, comparison.baseline.source_id, comparison.follow_up.source_type, comparison.follow_up.source_id, comparison.assessment, values, limitations, recommendations, comparison.algorithm_version, comparison.created_at_ms]).map_err(db_error)?;
+            link_experiment_evidence(&transaction, experiment_id, &request.baseline, "comparison")?;
+            link_experiment_evidence(&transaction, experiment_id, &request.follow_up, "comparison")?;
+            transaction.execute("INSERT INTO experiment_history(experiment_id,event_type,note,created_at_ms) VALUES(?1,'comparison_recorded',?2,?3)", params![experiment_id, format!("Compared {}:{} with {}:{} using {}.", request.baseline.source_type, request.baseline.source_id, request.follow_up.source_type, request.follow_up.source_id, COMPARISON_ALGORITHM), comparison.created_at_ms]).map_err(db_error)?;
+            transaction.commit().map_err(db_error)?;
+            Ok(comparison)
+        })
+    }
+
+    pub fn save_experiment_learning(
+        &self,
+        comparison_id: &str,
+        request: &SaveExperimentLearningRequest,
+    ) -> Result<(), String> {
+        validate_learning_request(request)?;
+        self.with_connection(|connection| {
+            let exists: Option<String> = connection.query_row("SELECT comparison_id FROM experiment_comparisons WHERE comparison_id=?1", params![comparison_id], |row| row.get(0)).optional().map_err(db_error)?;
+            if exists.is_none() { return Err("comparison was not found".into()); }
+            let now = now_ms();
+            let learning_id = format!("learning-{}-{}", now, unique_suffix());
+            connection.execute("INSERT INTO experiment_learnings(learning_id,comparison_id,question,interpretation,hypothesis_status,next_investigation,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?7) ON CONFLICT(comparison_id) DO UPDATE SET question=excluded.question,interpretation=excluded.interpretation,hypothesis_status=excluded.hypothesis_status,next_investigation=excluded.next_investigation,updated_at_ms=excluded.updated_at_ms", params![learning_id, comparison_id, request.question.trim(), request.interpretation.trim(), request.hypothesis_status, request.next_investigation.trim(), now]).map_err(db_error)?;
+            Ok(())
         })
     }
 
@@ -1285,6 +1414,22 @@ pub struct RecordExperimentOutcomeRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CreateExperimentComparisonRequest {
+    pub baseline: EvidenceInput,
+    pub follow_up: EvidenceInput,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveExperimentLearningRequest {
+    pub question: String,
+    pub interpretation: String,
+    pub hypothesis_status: String,
+    pub next_investigation: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateSpecimenRequest {
     pub name: String,
     pub identity_status: String,
@@ -1442,6 +1587,25 @@ fn validate_outcome_request(request: &RecordExperimentOutcomeRequest) -> Result<
         "none" | "authentic_reference" | "not_verified"
     ) {
         return Err("unsupported experiment evidence state".into());
+    }
+    Ok(())
+}
+
+fn validate_learning_request(request: &SaveExperimentLearningRequest) -> Result<(), String> {
+    for (label, value, limit) in [
+        ("learning question", &request.question, 2000),
+        ("learning interpretation", &request.interpretation, 8000),
+        ("next investigation", &request.next_investigation, 4000),
+    ] {
+        if value.trim().is_empty() || value.len() > limit {
+            return Err(format!("{label} must be between 1 and {limit} characters"));
+        }
+    }
+    if !matches!(
+        request.hypothesis_status.as_str(),
+        "supported" | "weakened" | "unresolved" | "qualified"
+    ) {
+        return Err("unsupported learning hypothesis status".into());
     }
     Ok(())
 }
@@ -1606,6 +1770,187 @@ fn load_evidence(
         capture_sample_rate_hz: None,
         capture_duration_seconds: None,
     }))
+}
+
+const COMPARISON_ALGORITHM: &str = "rf-pokedex-evidence-comparison-1";
+
+fn format_number(value: Option<f64>, unit: &str) -> String {
+    value.map_or_else(|| "unknown".into(), |value| format!("{value:.6} {unit}"))
+}
+
+fn compare_evidence(
+    connection: &Connection,
+    experiment_id: &str,
+    request: &CreateExperimentComparisonRequest,
+) -> Result<ExperimentComparison, String> {
+    if request.baseline.source_type == request.follow_up.source_type
+        && request.baseline.source_id == request.follow_up.source_id
+    {
+        return Err("baseline and follow-up must be different evidence records".into());
+    }
+    let baseline = load_evidence(
+        connection,
+        &request.baseline.source_type,
+        &request.baseline.source_id,
+    )?;
+    let follow_up = load_evidence(
+        connection,
+        &request.follow_up.source_type,
+        &request.follow_up.source_id,
+    )?;
+    if !baseline.available || !follow_up.available {
+        return Err("comparisons require two available authentic evidence records".into());
+    }
+    let mut values = Vec::new();
+    let mut limitations = vec!["Different records may represent different physical sources; this comparison does not establish shared transmitter identity.".into()];
+    let mut recommendations = Vec::new();
+
+    let mut add_numeric = |property: &str,
+                           label: &str,
+                           baseline_value: Option<f64>,
+                           follow_value: Option<f64>,
+                           unit: &str,
+                           interpretation: &str| {
+        let comparable = baseline_value.is_some() && follow_value.is_some();
+        values.push(ComparisonValue {
+            property: property.into(),
+            label: label.into(),
+            baseline: format_number(baseline_value, unit),
+            follow_up: format_number(follow_value, unit),
+            difference: baseline_value
+                .zip(follow_value)
+                .map(|(left, right)| right - left),
+            unit: Some(unit.into()),
+            interpretation: if comparable {
+                interpretation.into()
+            } else {
+                format!(
+                    "{label} cannot be quantified because one or both records do not report it."
+                )
+            },
+            comparable,
+        });
+    };
+    add_numeric(
+        "center_frequency_hz",
+        "Center frequency",
+        baseline.frequency_hz,
+        follow_up.frequency_hz,
+        "Hz",
+        "This is a metadata change between the selected records, not evidence of a changed transmitter.",
+    );
+
+    if baseline.source_type == "lab_capture" && follow_up.source_type == "lab_capture" {
+        add_numeric(
+            "sample_rate_hz",
+            "Sample rate",
+            baseline.capture_sample_rate_hz,
+            follow_up.capture_sample_rate_hz,
+            "Hz",
+            "Sample-rate metadata is comparable, but a rate difference qualifies direct spectral comparisons.",
+        );
+        add_numeric(
+            "duration_seconds",
+            "Recording duration",
+            baseline.capture_duration_seconds,
+            follow_up.capture_duration_seconds,
+            "s",
+            "Recording duration is comparable metadata; it does not measure transmission persistence outside the recorded windows.",
+        );
+        if baseline.capture_datatype != follow_up.capture_datatype {
+            limitations.push(format!("Sample datatype differs ({} vs {}); raw-sample amplitudes and derived spectra should not be treated as directly equivalent.", baseline.capture_datatype.as_deref().unwrap_or("unknown"), follow_up.capture_datatype.as_deref().unwrap_or("unknown")));
+        }
+        if baseline.capture_sample_rate_hz != follow_up.capture_sample_rate_hz {
+            limitations.push(
+                "Sample rates differ; no direct spectral-level difference was calculated.".into(),
+            );
+            recommendations.push("Repeat the follow-up with the baseline sample rate and the same reviewed analysis settings.".into());
+        }
+        limitations.push("Stored Laboratory records contain capture metadata, not a durable selected FFT result; no spectral peak or level difference was invented.".into());
+        limitations.push("Receiver identity, gain, FFT window and analysis settings are not stored on the evidence reference; spectral-level interpretation remains unresolved.".into());
+    } else if baseline.source_type == "survey_candidate"
+        && follow_up.source_type == "survey_candidate"
+    {
+        add_numeric(
+            "relative_prominence_db",
+            "Relative spectral prominence",
+            baseline.prominence_db,
+            follow_up.prominence_db,
+            "dB relative",
+            "This compares the detector's relative prominence values only; it is not calibrated received power or SNR.",
+        );
+        limitations.push("Relative FFT prominence is detector-relative and uncalibrated; it must not be read as received power or SNR.".into());
+        limitations.push("The stored evidence does not establish identical receiver, gain, window, FFT, or detector settings across survey runs.".into());
+        recommendations.push("Repeat the survey with documented, matching acquisition and detector settings before interpreting a prominence change.".into());
+    } else {
+        limitations.push("The selected evidence types expose different measurement definitions, so no shared numeric measurement was calculated.".into());
+        recommendations.push("Select two records of the same measurement type with complete provenance and reviewed processing settings.".into());
+    }
+    for evidence in [&baseline, &follow_up] {
+        let quality = format!("{} {}", evidence.quality, evidence.summary).to_ascii_lowercase();
+        if [
+            "saturat", "clipp", "invalid", "missing", "partial", "failed", "stopped",
+        ]
+        .iter()
+        .any(|term| quality.contains(term))
+        {
+            limitations.push(format!(
+                "{} reports a quality limitation: {}",
+                evidence.title, evidence.summary
+            ));
+            recommendations.push("Investigate saturation, clipping, missing samples, or partial coverage before relying on the affected difference.".into());
+        }
+    }
+    if values.iter().all(|value| !value.comparable) {
+        recommendations.push("Acquire or process evidence with the missing measurement metadata so the proposed question can be tested.".into());
+    }
+    let material_limitation = baseline.source_type != follow_up.source_type
+        || limitations.iter().any(|item| {
+            item.starts_with("Sample datatype differs")
+                || item.starts_with("Sample rates differ")
+                || item.contains("does not establish identical")
+                || item.contains("quality limitation")
+        });
+    let assessment = if values.iter().any(|value| value.comparable) && material_limitation {
+        "limited"
+    } else if values.iter().any(|value| value.comparable) {
+        "comparable"
+    } else if baseline.available && follow_up.available {
+        "insufficient_information"
+    } else {
+        "not_comparable"
+    };
+    Ok(ExperimentComparison {
+        comparison_id: format!("comparison-{}-{}", now_ms(), unique_suffix()),
+        experiment_id: experiment_id.into(),
+        baseline: ExperimentEvidence {
+            role: "baseline".into(),
+            source_type: request.baseline.source_type.clone(),
+            source_id: request.baseline.source_id.clone(),
+            available: true,
+        },
+        follow_up: ExperimentEvidence {
+            role: "follow_up".into(),
+            source_type: request.follow_up.source_type.clone(),
+            source_id: request.follow_up.source_id.clone(),
+            available: true,
+        },
+        assessment: assessment.into(),
+        values,
+        limitations: limitations
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        recommendations: recommendations
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        algorithm_version: COMPARISON_ALGORITHM.into(),
+        created_at_ms: now_ms(),
+        learning: None,
+    })
 }
 
 fn summary_citation(evidence: &EvidenceReference, field: Option<&str>) -> ResearchSummaryCitation {
@@ -2480,6 +2825,32 @@ pub async fn attach_experiment_evidence(
     .map_err(|e| format!("experiment evidence write worker failed: {e}"))?
 }
 #[tauri::command]
+pub async fn create_experiment_comparison(
+    state: State<'_, JournalStore>,
+    experiment_id: String,
+    request: CreateExperimentComparisonRequest,
+) -> Result<ExperimentComparison, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.create_experiment_comparison(&experiment_id, &request)
+    })
+    .await
+    .map_err(|e| format!("comparison worker failed: {e}"))?
+}
+#[tauri::command]
+pub async fn save_experiment_learning(
+    state: State<'_, JournalStore>,
+    comparison_id: String,
+    request: SaveExperimentLearningRequest,
+) -> Result<(), String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.save_experiment_learning(&comparison_id, &request)
+    })
+    .await
+    .map_err(|e| format!("learning worker failed: {e}"))?
+}
+#[tauri::command]
 pub async fn list_collection_specimens(
     state: State<'_, JournalStore>,
 ) -> Result<Vec<CollectionSpecimen>, String> {
@@ -2998,7 +3369,11 @@ fn migrate(connection: &Connection) -> Result<(), String> {
     }
     if version < 15 {
         let transaction = connection.unchecked_transaction().map_err(db_error)?;
-        let tables = ["assistant_conversations", "assistant_messages", "assistant_settings"];
+        let tables = [
+            "assistant_conversations",
+            "assistant_messages",
+            "assistant_settings",
+        ];
         let present = tables.iter().try_fold(0, |count, table| {
             transaction
                 .query_row(
@@ -3010,12 +3385,17 @@ fn migrate(connection: &Connection) -> Result<(), String> {
                 .map_err(db_error)
         })?;
         if present != 0 && present != tables.len() {
-            return Err("journal schema v15 is partially initialized: assistant tables are incomplete".into());
+            return Err(
+                "journal schema v15 is partially initialized: assistant tables are incomplete"
+                    .into(),
+            );
         }
         if present == 0 {
             transaction.execute_batch("CREATE TABLE assistant_conversations (conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 200), created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE TABLE assistant_messages (message_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES assistant_conversations(conversation_id) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL, provider TEXT, model TEXT, status TEXT NOT NULL CHECK(status IN ('complete','pending','canceled','failed')), sequence_no INTEGER NOT NULL, created_at_ms INTEGER NOT NULL); CREATE INDEX assistant_messages_conversation ON assistant_messages(conversation_id, sequence_no); CREATE TABLE assistant_settings (settings_id INTEGER PRIMARY KEY CHECK(settings_id = 1), provider TEXT NOT NULL CHECK(provider IN ('ollama','openai')), ollama_endpoint TEXT NOT NULL, ollama_model TEXT, openai_model TEXT NOT NULL, context_message_limit INTEGER NOT NULL CHECK(context_message_limit BETWEEN 2 AND 100), context_char_limit INTEGER NOT NULL CHECK(context_char_limit BETWEEN 4000 AND 200000), updated_at_ms INTEGER NOT NULL); INSERT INTO assistant_settings (settings_id, provider, ollama_endpoint, ollama_model, openai_model, context_message_limit, context_char_limit, updated_at_ms) VALUES (1, 'ollama', 'http://127.0.0.1:11434', NULL, 'gpt-4.1-mini', 24, 48000, 0);").map_err(db_error)?;
         }
-        transaction.execute_batch("PRAGMA user_version = 15;").map_err(db_error)?;
+        transaction
+            .execute_batch("PRAGMA user_version = 15;")
+            .map_err(db_error)?;
         verify_database_integrity_transaction(&transaction)?;
         transaction.commit().map_err(db_error)?;
     }
@@ -3027,22 +3407,105 @@ fn migrate(connection: &Connection) -> Result<(), String> {
             transaction.execute_batch("CREATE TABLE assistant_message_sources (message_id TEXT NOT NULL REFERENCES assistant_messages(message_id) ON DELETE CASCADE, citation_id TEXT NOT NULL, source_type TEXT NOT NULL CHECK(source_type IN ('journal_session','observation','lab_capture','survey_candidate')), source_id TEXT NOT NULL, title TEXT NOT NULL, available INTEGER NOT NULL CHECK(available IN (0,1)), authority TEXT NOT NULL, recorded_at_ms INTEGER, frequency_hz REAL, summary TEXT NOT NULL, quality TEXT NOT NULL, navigation_type TEXT, navigation_id TEXT, PRIMARY KEY(message_id,citation_id)); CREATE INDEX assistant_message_sources_message ON assistant_message_sources(message_id);").map_err(db_error)?;
         }
         validate_assistant_message_sources_schema(&transaction)?;
-        transaction.execute_batch("PRAGMA user_version = 16;").map_err(db_error)?;
+        transaction
+            .execute_batch("PRAGMA user_version = 16;")
+            .map_err(db_error)?;
         verify_database_integrity_transaction(&transaction)?;
         transaction.commit().map_err(db_error)?;
     }
+    if version < 17 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        transaction.execute_batch("CREATE TABLE IF NOT EXISTS experiment_comparisons (comparison_id TEXT PRIMARY KEY, experiment_id TEXT NOT NULL REFERENCES research_experiments(experiment_id) ON DELETE CASCADE, baseline_source_type TEXT NOT NULL CHECK(baseline_source_type IN ('journal_session','observation','lab_capture','survey_candidate')), baseline_source_id TEXT NOT NULL, follow_up_source_type TEXT NOT NULL CHECK(follow_up_source_type IN ('journal_session','observation','lab_capture','survey_candidate')), follow_up_source_id TEXT NOT NULL, assessment TEXT NOT NULL CHECK(assessment IN ('comparable','limited','not_comparable','insufficient_information')), values_json TEXT NOT NULL, limitations_json TEXT NOT NULL, recommendations_json TEXT NOT NULL, algorithm_version TEXT NOT NULL, created_at_ms INTEGER NOT NULL, UNIQUE(experiment_id,baseline_source_type,baseline_source_id,follow_up_source_type,follow_up_source_id)); CREATE INDEX IF NOT EXISTS experiment_comparisons_experiment ON experiment_comparisons(experiment_id,created_at_ms); CREATE TABLE IF NOT EXISTS experiment_learnings (learning_id TEXT PRIMARY KEY, comparison_id TEXT NOT NULL UNIQUE REFERENCES experiment_comparisons(comparison_id) ON DELETE CASCADE, question TEXT NOT NULL CHECK(length(trim(question)) BETWEEN 1 AND 2000), interpretation TEXT NOT NULL CHECK(length(trim(interpretation)) BETWEEN 1 AND 8000), hypothesis_status TEXT NOT NULL CHECK(hypothesis_status IN ('supported','weakened','unresolved','qualified')), next_investigation TEXT NOT NULL CHECK(length(trim(next_investigation)) BETWEEN 1 AND 4000), created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS experiment_learnings_comparison ON experiment_learnings(comparison_id);").map_err(db_error)?;
+        verify_database_integrity_transaction(&transaction)?;
+        transaction
+            .execute_batch("PRAGMA user_version = 17;")
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    validate_comparison_schema(connection)?;
     validate_assistant_message_sources_schema(connection)?;
     verify_database_integrity(connection)?;
     Ok(())
 }
 
+fn validate_comparison_schema(connection: &Connection) -> Result<(), String> {
+    for (table, columns) in [
+        (
+            "experiment_comparisons",
+            [
+                "comparison_id",
+                "experiment_id",
+                "baseline_source_type",
+                "baseline_source_id",
+                "follow_up_source_type",
+                "follow_up_source_id",
+                "assessment",
+                "values_json",
+                "limitations_json",
+                "recommendations_json",
+                "algorithm_version",
+                "created_at_ms",
+            ]
+            .as_slice(),
+        ),
+        (
+            "experiment_learnings",
+            [
+                "learning_id",
+                "comparison_id",
+                "question",
+                "interpretation",
+                "hypothesis_status",
+                "next_investigation",
+                "created_at_ms",
+                "updated_at_ms",
+            ]
+            .as_slice(),
+        ),
+    ] {
+        if !table_exists(connection, table)? {
+            return Err(format!(
+                "journal schema v17 is missing required table {table}"
+            ));
+        }
+        let actual = connection
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .map_err(db_error)?
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(db_error)?
+            .map(|row| row.map_err(db_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        if columns
+            .iter()
+            .any(|column| !actual.iter().any(|item| item == column))
+        {
+            return Err(format!(
+                "journal schema v17 table {table} has incompatible columns"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_assistant_message_sources_schema(connection: &Connection) -> Result<(), String> {
     if !table_exists(connection, "assistant_message_sources")? {
-        return Err("journal schema v16 is missing required table assistant_message_sources".into());
+        return Err(
+            "journal schema v16 is missing required table assistant_message_sources".into(),
+        );
     }
     let expected = [
-        "message_id", "citation_id", "source_type", "source_id", "title", "available",
-        "authority", "recorded_at_ms", "frequency_hz", "summary", "quality", "navigation_type",
+        "message_id",
+        "citation_id",
+        "source_type",
+        "source_id",
+        "title",
+        "available",
+        "authority",
+        "recorded_at_ms",
+        "frequency_hz",
+        "summary",
+        "quality",
+        "navigation_type",
         "navigation_id",
     ];
     let actual = connection
@@ -3052,8 +3515,15 @@ fn validate_assistant_message_sources_schema(connection: &Connection) -> Result<
         .map_err(db_error)?
         .map(|row| row.map_err(db_error))
         .collect::<Result<Vec<_>, _>>()?;
-    if actual.len() != expected.len() || actual.iter().zip(expected).any(|(actual, expected)| actual != expected) {
-        return Err("journal schema v16 table assistant_message_sources has incompatible columns".into());
+    if actual.len() != expected.len()
+        || actual
+            .iter()
+            .zip(expected)
+            .any(|(actual, expected)| actual != expected)
+    {
+        return Err(
+            "journal schema v16 table assistant_message_sources has incompatible columns".into(),
+        );
     }
     let definition: String = connection
         .query_row(
@@ -3097,7 +3567,10 @@ fn validate_assistant_message_sources_schema(connection: &Connection) -> Result<
         .map(|row| row.map_err(db_error))
         .collect::<Result<Vec<_>, _>>()?;
     if indexed_columns.len() != 1 || indexed_columns[0] != "message_id" {
-        return Err("journal schema v16 index assistant_message_sources_message has incompatible columns".into());
+        return Err(
+            "journal schema v16 index assistant_message_sources_message has incompatible columns"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -3617,13 +4090,27 @@ mod tests {
         }).unwrap();
         drop(reopened);
         let reopened_again = JournalStore::open_for_test(path.clone()).unwrap();
-        reopened_again.with_connection(|connection| {
-            let content: String = connection.query_row("SELECT content FROM assistant_messages WHERE message_id=?1", [message_id], |row| row.get(0)).map_err(db_error)?;
-            let sources: i64 = connection.query_row("SELECT COUNT(*) FROM assistant_message_sources WHERE message_id=?1", [message_id], |row| row.get(0)).map_err(db_error)?;
-            assert_eq!(content, "Saved answer");
-            assert_eq!(sources, 1);
-            Ok(())
-        }).unwrap();
+        reopened_again
+            .with_connection(|connection| {
+                let content: String = connection
+                    .query_row(
+                        "SELECT content FROM assistant_messages WHERE message_id=?1",
+                        [message_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                let sources: i64 = connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM assistant_message_sources WHERE message_id=?1",
+                        [message_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                assert_eq!(content, "Saved answer");
+                assert_eq!(sources, 1);
+                Ok(())
+            })
+            .unwrap();
         let _ = fs::remove_file(path);
     }
 
@@ -3633,11 +4120,18 @@ mod tests {
         let store = JournalStore::open_for_test(path.clone()).unwrap();
         drop(store);
         let connection = Connection::open(&path).unwrap();
-        connection.execute("DROP INDEX assistant_message_sources_message", []).unwrap();
+        connection
+            .execute("DROP INDEX assistant_message_sources_message", [])
+            .unwrap();
         let error = JournalStore::open_for_test(path.clone()).unwrap_err();
         assert!(error.contains("assistant_message_sources") && error.contains("index"));
         let connection = Connection::open(&path).unwrap();
-        assert_eq!(connection.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0)).unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
         let index_count: i64 = connection.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='assistant_message_sources_message'", [], |row| row.get(0)).unwrap();
         assert_eq!(index_count, 0);
         let _ = fs::remove_file(path);
@@ -3921,7 +4415,9 @@ mod tests {
             .execute("DROP TABLE discovery_observation_links", [])
             .ok();
         connection.execute("DROP TABLE discoveries", []).ok();
-        connection.execute("DROP TABLE assistant_message_sources", []).ok();
+        connection
+            .execute("DROP TABLE assistant_message_sources", [])
+            .ok();
         connection.pragma_update(None, "user_version", 1).unwrap();
         drop(connection);
         let reopened = JournalStore::open_for_test(path.clone()).unwrap();
@@ -4175,7 +4671,9 @@ mod tests {
              CREATE INDEX sessions_recent ON sessions(created_at_ms DESC);
               PRAGMA user_version = 9;",
         ).unwrap();
-        connection.execute("DROP TABLE assistant_message_sources", []).unwrap();
+        connection
+            .execute("DROP TABLE assistant_message_sources", [])
+            .unwrap();
         connection
             .pragma_update(None, "foreign_keys", "ON")
             .unwrap();
@@ -4772,7 +5270,9 @@ mod tests {
         let store = JournalStore::open_for_test(path.clone()).unwrap();
         drop(store);
         let connection = Connection::open(&path).unwrap();
-        connection.execute("DROP TABLE assistant_message_sources", []).unwrap();
+        connection
+            .execute("DROP TABLE assistant_message_sources", [])
+            .unwrap();
         connection
             .execute_batch("ALTER TABLE survey_windows DROP COLUMN pass_index; ALTER TABLE survey_candidates DROP COLUMN measurements_json; ALTER TABLE survey_candidates DROP COLUMN observed_passes_json; PRAGMA user_version = 11;")
             .unwrap();
@@ -5384,12 +5884,153 @@ mod tests {
     }
 
     #[test]
+    fn comparison_uses_authentic_capture_metadata_and_persists_learning() {
+        let path = temp_path("comparison-learning");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let investigation_id = store
+            .create_investigation(&CreateInvestigationRequest {
+                title: "Comparison fixture".into(),
+                description: None,
+                frequency_hz: Some(97_700_000),
+                range_start_hz: None,
+                range_end_hz: None,
+                identity_status: "unknown".into(),
+                evidence: Vec::new(),
+            })
+            .unwrap();
+        let experiment_id = store
+            .create_experiment(&investigation_id, &valid_experiment_request())
+            .unwrap();
+        let connection = Connection::open(&path).unwrap();
+        for (id, rate, duration) in [
+            ("capture-a", 1_024_000.0, 1.0),
+            ("capture-b", 1_024_000.0, 2.0),
+        ] {
+            connection.execute("INSERT INTO lab_captures (capture_id,interpretation_key,title,source_kind,source_name,data_sha256,data_bytes,datatype,sample_rate_hz,center_frequency_hz,sample_count,duration_seconds,notes,imported_at_ms,integrity,parameter_corrections) VALUES (?1,'capture',?1,'imported_real_user_declared','fixture','sha',8,'cu8',?2,97700000,4,?3,'',1,'verified_at_import','[]')", params![id, rate, duration]).unwrap();
+        }
+        drop(connection);
+        let comparison = store
+            .create_experiment_comparison(
+                &experiment_id,
+                &CreateExperimentComparisonRequest {
+                    baseline: EvidenceInput {
+                        source_type: "lab_capture".into(),
+                        source_id: "capture-a".into(),
+                    },
+                    follow_up: EvidenceInput {
+                        source_type: "lab_capture".into(),
+                        source_id: "capture-b".into(),
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(comparison.assessment, "comparable");
+        assert!(
+            comparison
+                .values
+                .iter()
+                .any(|value| value.property == "duration_seconds" && value.difference == Some(1.0))
+        );
+        assert!(
+            comparison
+                .limitations
+                .iter()
+                .any(|item| item.contains("durable selected FFT"))
+        );
+        store
+            .save_experiment_learning(
+                &comparison.comparison_id,
+                &SaveExperimentLearningRequest {
+                    question: "Did duration change?".into(),
+                    interpretation:
+                        "The stored durations differ, but this does not explain the RF cause."
+                            .into(),
+                    hypothesis_status: "qualified".into(),
+                    next_investigation: "Repeat with controlled duration and review saturation."
+                        .into(),
+                },
+            )
+            .unwrap();
+        drop(store);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let detail = reopened
+            .get_investigation(&investigation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.experiments[0].comparisons.len(), 1);
+        assert_eq!(
+            detail.experiments[0].comparisons[0]
+                .learning
+                .as_ref()
+                .unwrap()
+                .hypothesis_status,
+            "qualified"
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn comparison_rejects_unavailable_or_duplicate_sources() {
+        let path = temp_path("comparison-validation");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let investigation_id = store
+            .create_investigation(&CreateInvestigationRequest {
+                title: "Comparison validation".into(),
+                description: None,
+                frequency_hz: None,
+                range_start_hz: None,
+                range_end_hz: None,
+                identity_status: "unknown".into(),
+                evidence: Vec::new(),
+            })
+            .unwrap();
+        let experiment_id = store
+            .create_experiment(&investigation_id, &valid_experiment_request())
+            .unwrap();
+        let request = CreateExperimentComparisonRequest {
+            baseline: EvidenceInput {
+                source_type: "lab_capture".into(),
+                source_id: "missing".into(),
+            },
+            follow_up: EvidenceInput {
+                source_type: "lab_capture".into(),
+                source_id: "missing".into(),
+            },
+        };
+        assert!(
+            store
+                .create_experiment_comparison(&experiment_id, &request)
+                .unwrap_err()
+                .contains("different evidence")
+        );
+        let request = CreateExperimentComparisonRequest {
+            baseline: EvidenceInput {
+                source_type: "lab_capture".into(),
+                source_id: "missing".into(),
+            },
+            follow_up: EvidenceInput {
+                source_type: "lab_capture".into(),
+                source_id: "other-missing".into(),
+            },
+        };
+        assert!(
+            store
+                .create_experiment_comparison(&experiment_id, &request)
+                .unwrap_err()
+                .contains("available authentic")
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn stale_v13_marker_with_compatible_experiment_tables_is_revalidated_as_v14() {
         let path = temp_path("experiment-stale-version");
         let store = JournalStore::open_for_test(path.clone()).unwrap();
         drop(store);
         let connection = Connection::open(&path).unwrap();
-        connection.execute("DROP TABLE assistant_message_sources", []).unwrap();
+        connection
+            .execute("DROP TABLE assistant_message_sources", [])
+            .unwrap();
         connection.pragma_update(None, "user_version", 13).unwrap();
         drop(connection);
         let reopened = JournalStore::open_for_test(path.clone()).unwrap();

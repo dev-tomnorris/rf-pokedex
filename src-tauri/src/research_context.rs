@@ -158,6 +158,7 @@ fn investigation_value(detail: &InvestigationDetail) -> Value {
             "limitations": trim_text(&experiment.limitations, MAX_RECORD_CHARS),
             "status": experiment.status,
             "outcome": experiment.outcome,
+            "comparisons": experiment.comparisons,
             "authority": "user-authored-plan-and-outcome"
         })).collect::<Vec<_>>()
     })

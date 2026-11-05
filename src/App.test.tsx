@@ -1003,6 +1003,87 @@ describe("research investigations workspace", () => {
     expect(invokeMock.mock.calls.some(([command, args]) => command === "record_experiment_outcome" && (args as { request: { evidenceState: string; status: string } }).request.status === "completed" && (args as { request: { evidenceState: string } }).request.evidenceState === "none")).toBe(true);
   });
 
+  it("selects authentic baseline and follow-up records without implying identity", async () => {
+    const experiment = { experimentId: "experiment-compare", investigationId: "investigation-97", templateId: "before-after-review", templateVersion: 1, question: "Did the measured properties change?", purpose: "Compare two saved records", method: "Review compatible stored fields", expectedObservations: "Some metadata may differ", limitations: "No transmitter identity", notes: "", plannedSettings: {}, status: "planned", createdAtMs: 1, updatedAtMs: 2, startedAtMs: null, endedAtMs: null, evidence: [], history: [], outcome: null, comparisons: [] };
+    const baseline = { sourceType: "lab_capture", sourceId: "capture-a", title: "Baseline capture", recordedAtMs: 1, frequencyHz: 97700000, rangeStartHz: null, rangeEndHz: null, summary: "cu8; verified_at_import", quality: "verified_at_import", available: true };
+    const followUp = { ...baseline, sourceId: "capture-b", title: "Follow-up capture", recordedAtMs: 2 };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([baseline, followUp]);
+      if (command === "get_investigation") return Promise.resolve({ ...emptyDetail, experiments: [experiment] });
+      if (command === "create_experiment_comparison") return Promise.resolve({ comparisonId: "comparison-1", experimentId: experiment.experimentId, baseline: { role: "baseline", sourceType: "lab_capture", sourceId: "capture-a", available: true }, followUp: { role: "follow_up", sourceType: "lab_capture", sourceId: "capture-b", available: true }, assessment: "limited", values: [], limitations: ["No durable FFT"], recommendations: ["Repeat with matching settings"], algorithmVersion: "rf-pokedex-evidence-comparison-1", createdAtMs: 3, learning: null });
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Compare selected records");
+    const baselineSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Baseline evidence"]');
+    const followUpSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Follow-up evidence"]');
+    expect(baselineSelect?.textContent).toContain("I/Q capture · 97.700 MHz");
+    expect(baselineSelect?.textContent).toMatch(/1969|1970/);
+    act(() => { if (baselineSelect && followUpSelect) { baselineSelect.value = "lab_capture:capture-a"; baselineSelect.dispatchEvent(new Event("change", { bubbles: true })); followUpSelect.value = "lab_capture:capture-b"; followUpSelect.dispatchEvent(new Event("change", { bubbles: true })); } });
+    await act(async () => { ([...container.querySelectorAll(".comparison-workspace button")].find((button) => button.textContent?.includes("Save comparison")) as HTMLButtonElement | undefined)?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command, args]) => command === "create_experiment_comparison" && (args as { request: { baseline: { sourceId: string }; followUp: { sourceId: string } } }).request.baseline.sourceId === "capture-a" && (args as { request: { followUp: { sourceId: string } } }).request.followUp.sourceId === "capture-b")).toBe(true);
+  });
+
+  it("filters comparison evidence and keeps metadata separate from signal measurement", async () => {
+    const experiment = { experimentId: "experiment-compare", investigationId: "investigation-97", templateId: "before-after-review", templateVersion: 1, question: "Does the feature recur?", purpose: "Compare saved records", method: "Review compatible fields", expectedObservations: "Metadata may differ", limitations: "No identity inference", notes: "", plannedSettings: {}, status: "planned", createdAtMs: 1, updatedAtMs: 2, startedAtMs: null, endedAtMs: null, evidence: [{ role: "input", sourceType: "lab_capture", sourceId: "capture-a", available: true }], history: [], outcome: null, comparisons: [{ comparisonId: "comparison-1", experimentId: "experiment-compare", baseline: { role: "baseline", sourceType: "lab_capture", sourceId: "capture-a", available: true }, followUp: { role: "follow_up", sourceType: "lab_capture", sourceId: "capture-b", available: true }, assessment: "comparable", values: [{ property: "center_frequency_hz", label: "Center frequency", baseline: "97700000.000000 Hz", followUp: "97700000.000000 Hz", difference: 0, unit: "Hz", interpretation: "Metadata only", comparable: true }, { property: "sample_rate_hz", label: "Sample rate", baseline: "1024000.000000 Hz", followUp: "1024000.000000 Hz", difference: 0, unit: "Hz", interpretation: "Metadata only", comparable: true }, { property: "duration_seconds", label: "Recording duration", baseline: "1.000000 s", followUp: "1.000000 s", difference: 0, unit: "s", interpretation: "Metadata only", comparable: true }], limitations: ["No durable FFT"], recommendations: ["Repeat with matching settings"], algorithmVersion: "rf-pokedex-evidence-comparison-1", createdAtMs: 3, learning: null }] };
+    const baseline = { sourceType: "lab_capture", sourceId: "capture-a", title: "Evening capture", recordedAtMs: 1, frequencyHz: 97700000, rangeStartHz: null, rangeEndHz: null, summary: "cu8; verified_at_import", quality: "verified_at_import", available: true, captureDatatype: "cu8", captureSampleRateHz: 1024000, captureDurationSeconds: 1 };
+    const followUp = { ...baseline, sourceId: "capture-b", title: "Morning capture", recordedAtMs: 2 };
+    const other = { ...baseline, sourceId: "capture-other", title: "Unrelated capture", recordedAtMs: 3, frequencyHz: 144800000 };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([baseline, followUp, other]);
+      if (command === "get_investigation") return Promise.resolve({ ...emptyDetail, evidence: [baseline, followUp], experiments: [experiment] });
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Metadata compatibility: comparable");
+    expect(container.textContent).toContain("Not evaluated:");
+    expect(container.textContent).toContain("1.024 MS/s");
+    expect(container.textContent).toContain("1 s");
+    const search = container.querySelector<HTMLInputElement>('.comparison-search input');
+    act(() => setInputValue(search, "unrelated"));
+    expect(container.querySelector('select[aria-label="Baseline evidence"]')?.textContent).toContain("Unrelated capture");
+    expect(container.querySelector('select[aria-label="Baseline evidence"]')?.textContent).not.toContain("Evening capture");
+  });
+
+  it("saves, cancels, and edits inline human learning without prompts", async () => {
+    const comparison = { comparisonId: "comparison-1", experimentId: "experiment-compare", baseline: { role: "baseline", sourceType: "lab_capture", sourceId: "capture-a", available: true }, followUp: { role: "follow_up", sourceType: "lab_capture", sourceId: "capture-b", available: true }, assessment: "limited", values: [], limitations: ["No durable FFT"], recommendations: ["Repeat with matching settings"], algorithmVersion: "rf-pokedex-evidence-comparison-1", createdAtMs: 3, learning: null };
+    const experiment = { experimentId: "experiment-compare", investigationId: "investigation-97", templateId: "before-after-review", templateVersion: 1, question: "Does the feature recur?", purpose: "Compare saved records", method: "Review compatible fields", expectedObservations: "Metadata may differ", limitations: "No identity inference", notes: "", plannedSettings: {}, status: "planned", createdAtMs: 1, updatedAtMs: 2, startedAtMs: null, endedAtMs: null, evidence: [], history: [], outcome: null, comparisons: [comparison] };
+    const evidence = { sourceType: "lab_capture", sourceId: "capture-a", title: "Evening capture", recordedAtMs: 1, frequencyHz: 97700000, rangeStartHz: null, rangeEndHz: null, summary: "verified", quality: "verified_at_import", available: true };
+    const followUp = { ...evidence, sourceId: "capture-b", title: "Morning capture", recordedAtMs: 2 };
+    invokeMock.mockImplementation((command) => {
+      if (command === "list_investigations") return Promise.resolve([investigation]);
+      if (command === "list_collection_specimens") return Promise.resolve([]);
+      if (command === "list_investigation_evidence") return Promise.resolve([evidence, followUp]);
+      if (command === "get_investigation") return Promise.resolve({ ...emptyDetail, evidence: [evidence, followUp], experiments: [experiment] });
+      if (command === "save_experiment_learning") return Promise.resolve(undefined);
+      return Promise.resolve(undefined);
+    });
+    renderResearch();
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Investigations"))?.click(); await Promise.resolve(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".journal-session-card")?.click(); await Promise.resolve(); });
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Record learning"))?.click(); await Promise.resolve(); });
+    expect(container.textContent).toContain("Record what was learned");
+    const form = container.querySelector(".comparison-learning-form");
+    const fields = form?.querySelectorAll("textarea");
+    act(() => { setInputValue(fields?.[0] ?? null, "The metadata changed, but the signal question remains unresolved."); setInputValue(fields?.[1] ?? null, "Repeat with a durable FFT result."); });
+    await act(async () => { [...form?.querySelectorAll("button") ?? []].find((button) => button.textContent?.includes("Cancel"))?.click(); await Promise.resolve(); });
+    expect(container.textContent).not.toContain("Record what was learned");
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Record learning"))?.click(); await Promise.resolve(); });
+    const editForm = container.querySelector(".comparison-learning-form");
+    const editFields = editForm?.querySelectorAll("textarea");
+    act(() => { setInputValue(editFields?.[0] ?? null, "The metadata changed, but the signal question remains unresolved."); setInputValue(editFields?.[1] ?? null, "Repeat with a durable FFT result."); });
+    await act(async () => { [...editForm?.querySelectorAll("button") ?? []].find((button) => button.textContent?.includes("Save learning"))?.click(); await Promise.resolve(); });
+    expect(invokeMock.mock.calls.some(([command, args]) => command === "save_experiment_learning" && (args as { comparisonId: string }).comparisonId === "comparison-1")).toBe(true);
+  });
+
   it("renders research specimens as compact human-named cards and opens their investigation", async () => {
     const specimen = { specimenId: "specimen-97", name: "Evening band activity", identityStatus: "unidentified", notes: "Curated from investigation Activity near 97.7 MHz.", classification: null, investigationId: "investigation-97", createdAtMs: 3, updatedAtMs: 4, evidenceCount: 4 };
     invokeMock.mockImplementation((command) => {

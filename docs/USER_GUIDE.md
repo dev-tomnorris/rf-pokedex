@@ -1,6 +1,6 @@
 # RF Pokédex — User Guide and Intended Experience
 
-**Version:** Product UX baseline, 2026-11-05; NOAA-first roadmap and accepted 007D-A/B1/B2.1/B2.2 research revision. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
+**Version:** Product UX baseline, 2026-11-05; NOAA-first roadmap and accepted 007D-A/B1/B2.1/B2.2 research revision, with B2.3 comparison implementation pending human acceptance. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
 
 ## What RF Pokédex is for
 
@@ -32,9 +32,9 @@ Use RF Pokédex to make a radio expedition **purposeful, reproducible and educat
 
 **Guided experiments (Task 007D-B2.1/B2.2):** inside an investigation, review an application suggestion or choose **Manual plan**, edit the research question, purpose, proposed method, expected observations, limitations, notes and planned settings, then save the reviewed plan. For supported capture and survey plans, choose **Review proposed workflow** to inspect the stored settings before opening Explore; the receiver still requires a separate explicit start action. Existing linked captures open in Laboratory and survey sessions open in Journal using exact source IDs, with **Return to experiment** available. After a successful persisted workflow, return to the experiment and choose **Attach result**, review the authentic source, and confirm the v14 `output` evidence role. Missing, failed, canceled, incomplete, synthetic and duplicate sources are rejected, and attachment does not automatically complete the experiment. Later, reopen the investigation and record **In Progress**, **Completed**, **Inconclusive**, **Canceled** or **Failed** as a user-authored outcome where the lifecycle permits. A completed plan without a new authentic result is clearly reported as user completion, not proof that an intended RF signal was observed.
 
-B2.1/B2.2 store references to eligible authentic Journal, survey, decoder-observation or verified Laboratory evidence; they do not copy raw recordings or turn a plan, status or note into a measurement. SQLite schema v14 keeps experiment plans, motivation/input/output evidence roles, timestamped history and user-reported outcomes separate. B2.3 bounded before/after comparison and recommendation context remain deferred, as does B3 Collection learning progression.
+B2.1/B2.2/B2.3 store references to eligible authentic Journal, survey, decoder-observation or verified Laboratory evidence; they do not copy raw recordings or turn a plan, status or note into a measurement. SQLite schema v17 keeps experiment plans, motivation/input/output/comparison evidence roles, timestamped history, deterministic comparison records, human learning and user-reported outcomes separate. From an experiment, choose two available authentic records as baseline and follow-up. RF Pokédex compares only stored compatible properties: frequency, capture sample rate/duration, and survey relative prominence where present. It reports limitations for quality warnings, missing processing metadata, differing sample formats/rates and the absence of durable FFT results. Relative prominence is never calibrated power or SNR, and no comparison establishes a shared transmitter. Save a human interpretation and next investigation separately; this does not change experiment status. B3 Collection learning progression remains deferred.
 
-**Not yet available:** FM broadcast audio, SatDump orchestration, ML, autonomous assistant workflows, B2.3 evidence comparison/recommendation prioritization and 007D-B3 Collection learning progression. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
+**Not yet available:** FM broadcast audio, SatDump orchestration, ML, autonomous assistant workflows, advanced recommendation prioritization and 007D-B3 Collection learning progression. B2.3 comparison is implemented inside the existing experiment workspace, but still requires human acceptance. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
 
 ## Global AI research assistant (Tasks 007D-C1/C2)
 
@@ -85,7 +85,7 @@ Use the genuine saved investigation rather than a synthetic fixture:
 5. After a successful persisted result, return to the experiment and choose **Attach result**. Confirm the exact source ID and provenance before saving.
 6. Reopen after restart to verify the output role and history. The experiment status remains independently user-controlled.
 
-Opening a capture or attaching it does not compare evidence, identify a transmitter, or automatically complete a hypothesis. B2.3 comparison and B3 Collection progression are deferred.
+Opening a capture or attaching it does not compare evidence, identify a transmitter, or automatically complete a hypothesis. B2.3 comparison is available inside the experiment workspace; B3 Collection progression remains deferred.
 
 ### C. Satellite pass (planned Orbital/SatDump)
 

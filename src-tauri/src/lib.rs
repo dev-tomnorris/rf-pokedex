@@ -1,5 +1,5 @@
-mod discovery;
 mod assistant;
+mod discovery;
 mod iq_capture;
 mod live_rtl433;
 mod receiver_discovery;
@@ -100,6 +100,8 @@ pub fn run() {
             storage::create_experiment,
             storage::record_experiment_outcome,
             storage::attach_experiment_evidence,
+            storage::create_experiment_comparison,
+            storage::save_experiment_learning,
             storage::list_collection_specimens,
             storage::create_collection_specimen,
             assistant::get_assistant_config,
@@ -113,11 +115,11 @@ pub fn run() {
             assistant::list_openai_models,
             assistant::test_assistant_connection,
             assistant::send_assistant_message,
-             assistant::cancel_assistant_generation,
-             research_context::list_assistant_research_tools,
-             research_context::get_assistant_research_context,
-             research_context::execute_assistant_research_tool,
-             research_context::resolve_assistant_citation,
+            assistant::cancel_assistant_generation,
+            research_context::list_assistant_research_tools,
+            research_context::get_assistant_research_context,
+            research_context::execute_assistant_research_tool,
+            research_context::resolve_assistant_citation,
             spectrum_lab::list_lab_captures,
             spectrum_lab::import_iq_recording,
             spectrum_lab::import_iq_files,

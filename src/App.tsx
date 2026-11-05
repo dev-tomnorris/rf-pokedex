@@ -30,7 +30,7 @@ import { analyzeLabCapture, correctLabCaptureParameters, importLabFiles as impor
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { IQ_SAMPLE_RATE_HZ, NOAA_TUNING_FREQUENCY_HZ, startIqCapture, stopIqCapture, type CaptureEvent, type CaptureState } from "./iqCapture";
 import { proposeCaptureCenter, startDiscoverySurvey, stopDiscoverySurvey, type SurveyCandidate, type SurveyEvent, type SurveyWindow } from "./discovery";
-import { addResearchEntry, archiveInvestigation, attachExperimentEvidence, createCollectionSpecimen, createExperiment, createInvestigation, getInvestigation, linkInvestigationEvidence, listCollectionSpecimens, listInvestigationEvidence, listInvestigations, recordExperimentOutcome, updateInvestigation, type CollectionSpecimen, type EvidenceInput, type EvidenceReference, type Investigation, type InvestigationDetail, type EntryType, type IdentityStatus, type HypothesisStatus, type ResearchSummary, type ResearchSummaryCitation, type ResearchSummaryItem, type ResearchExperiment, type ExperimentStatus } from "./research";
+import { addResearchEntry, archiveInvestigation, attachExperimentEvidence, createCollectionSpecimen, createExperiment, createExperimentComparison, createInvestigation, getInvestigation, linkInvestigationEvidence, listCollectionSpecimens, listInvestigationEvidence, listInvestigations, recordExperimentOutcome, saveExperimentLearning, updateInvestigation, type CollectionSpecimen, type EvidenceInput, type EvidenceReference, type Investigation, type InvestigationDetail, type EntryType, type IdentityStatus, type HypothesisStatus, type ResearchSummary, type ResearchSummaryCitation, type ResearchSummaryItem, type ResearchExperiment, type ExperimentStatus, type ExperimentComparison, type ExperimentLearning, type ComparisonValue } from "./research";
 import { AssistantPanel } from "./AssistantPanel";
 import type { ResearchSource } from "./assistant";
 import { Settings } from "./Settings";
@@ -1713,6 +1713,190 @@ function ExperimentHandoffs({ detail, evidence, onRefresh, onSelect, onFeedback,
   return <section className="lab-card experiments-section" aria-labelledby="handoffs-title"><div className="section-heading"><div><p className="eyebrow">GUIDED EXECUTION / B2.2</p><h2 id="handoffs-title">Handoffs and evidence</h2></div></div><p className="lab-footnote">A handoff only prefills an existing bounded workflow. Review the proposed settings, then start the receiver yourself. Opening Laboratory is review, not a new measurement.</p>{experiments.length === 0 ? <p className="muted-text">Save a reviewed plan before starting a handoff.</p> : <div className="experiment-list">{experiments.map((experiment) => <article className="experiment-card" key={experiment.experimentId}><div className="experiment-card-header"><div><span className={`experiment-status status-${experiment.status}`}>{experiment.status.replaceAll("_", " ")}</span><strong>{experiment.question}</strong></div><code>{experiment.experimentId}</code></div><div className="experiment-actions"><button className="secondary-button" onClick={() => setReview(experiment)} disabled={!supportsHandoff(experiment)}>Review proposed workflow</button><button className="secondary-button" onClick={() => { setSelected(experiment); setOutputs([]); }}>Attach result</button></div>{!supportsHandoff(experiment) && <p className="lab-footnote">This saved plan has no safely mapped settings for an existing workflow. Review or edit the plan instead of guessing a receiver request.</p>}{experiment.evidence.filter((item) => item.role === "output").map((item) => { const source = evidence.find((candidate) => candidate.sourceType === item.sourceType && candidate.sourceId === item.sourceId); return <p className="lab-footnote" key={`${item.sourceType}:${item.sourceId}`}>Output: <button className="text-button" onClick={() => source && openSource(source, experiment)}>{item.sourceType}:{item.sourceId}</button>{!item.available && " · unavailable"}</p>; })}</article>)}</div>}{review && <div className="detail-backdrop" role="presentation" onClick={() => setReview(null)}><aside className="detail-sheet composer-sheet" role="dialog" aria-modal="true" aria-labelledby="handoff-review-title" onClick={(event) => event.stopPropagation()}><button className="close-button" onClick={() => setReview(null)} aria-label="Close handoff review">×</button><p className="eyebrow">REVIEW BEFORE START</p><h2 id="handoff-review-title">{review.templateId?.replaceAll("-", " ")}</h2><p>{review.question}</p><p className="lab-footnote">Requested planned settings are shown as stored. The destination validates effective settings again. No receiver starts until the next button is pressed in Explore.</p><pre>{JSON.stringify(review.plannedSettings, null, 2)}</pre><button className="primary-button" onClick={() => { setReview(null); onHandoff(review); }}>Open existing workflow</button></aside></div>}{selected && <div className="detail-backdrop" role="presentation" onClick={() => setSelected(null)}><aside className="detail-sheet evidence-picker-sheet" role="dialog" aria-modal="true" aria-labelledby="experiment-output-title" onClick={(event) => event.stopPropagation()}><div className="picker-header"><div><p className="eyebrow">AUTHENTIC OUTPUT / REVIEW</p><h2 id="experiment-output-title">Attach result</h2><p className="detail-lede">Only persisted non-synthetic records with successful terminal evidence are eligible. This does not complete the experiment.</p></div><button className="close-button" onClick={() => setSelected(null)} aria-label="Close output picker">×</button></div><div className="picker-results">{outputCandidates.slice(0, 60).map((item) => <label className="picker-result" key={`${item.sourceType}:${item.sourceId}`}><input type="checkbox" checked={outputs.some((value) => value.sourceType === item.sourceType && value.sourceId === item.sourceId)} onChange={() => toggle(item)} /><span><strong>{item.sourceType.replaceAll("_", " ")}</strong> {item.title}<small>{item.sourceId} · {item.summary}</small></span></label>)}</div><button className="primary-button" onClick={() => void attach()} disabled={saving || !outputs.length}>Confirm attachment</button></aside></div>}</section>;
 }
 
+function LegacyExperimentComparisonWorkspace({ detail, evidence, onRefresh, onSelect, onFeedback, onOpenJournal, onOpenSurvey, onOpenCapture }: {
+  detail: InvestigationDetail; evidence: EvidenceReference[]; onRefresh: () => Promise<void>; onSelect: (id: string) => void; onFeedback: (message: string) => void;
+  onOpenJournal: (runId: string, context?: ResearchReturnContext) => void; onOpenSurvey: (runId: string, context?: ResearchReturnContext) => void; onOpenCapture: (captureId: string, context?: ResearchReturnContext) => void;
+}) {
+  const experiments = detail.experiments ?? [];
+  const [experimentId, setExperimentId] = useState(experiments[0]?.experimentId ?? "");
+  const [baselineKey, setBaselineKey] = useState("");
+  const [followUpKey, setFollowUpKey] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [learningFor, setLearningFor] = useState<ExperimentComparison | null>(null);
+  const [learningInterpretation, setLearningInterpretation] = useState("");
+  const [learningStatus, setLearningStatus] = useState<"supported" | "weakened" | "unresolved" | "qualified">("unresolved");
+  const [nextInvestigation, setNextInvestigation] = useState("");
+  const selectedExperiment = experiments.find((item) => item.experimentId === experimentId) ?? experiments[0];
+  const candidates = evidence.filter((item) => item.available && ["lab_capture", "survey_candidate", "journal_session", "observation"].includes(item.sourceType));
+  const key = (item: EvidenceReference) => `${item.sourceType}:${item.sourceId}`;
+  const sourceLabel = (item: EvidenceReference) => `${item.sourceType === "lab_capture" ? "I/Q capture" : item.sourceType === "survey_candidate" ? "Survey candidate" : item.sourceType === "observation" ? "Decoder observation" : "Journal session"} · ${item.title}`;
+  const sourceFor = (value: string) => candidates.find((item) => key(item) === value);
+  const openSource = (item: EvidenceReference) => {
+    const context = { investigationId: detail.investigation.investigationId, experimentId: selectedExperiment?.experimentId };
+    if (item.sourceType === "lab_capture") onOpenCapture(item.sourceId, context);
+    else if (item.sourceType === "survey_candidate" && item.surveyRunId) onOpenSurvey(item.surveyRunId, context);
+    else if (item.journalRunId) onOpenJournal(item.journalRunId, context);
+  };
+  const compare = async () => {
+    const baseline = sourceFor(baselineKey);
+    const followUp = sourceFor(followUpKey);
+    if (!selectedExperiment || !baseline || !followUp || baselineKey === followUpKey) { onFeedback("Choose two different available authentic records before comparing."); return; }
+    setSaving(true);
+    try { await createExperimentComparison(selectedExperiment.experimentId, { baseline: { sourceType: baseline.sourceType, sourceId: baseline.sourceId }, followUp: { sourceType: followUp.sourceType, sourceId: followUp.sourceId } }); await onRefresh(); onSelect(detail.investigation.investigationId); onFeedback("Deterministic comparison saved. No transmitter identity was inferred."); }
+    catch (error) { onFeedback(journalErrorMessage(error)); } finally { setSaving(false); }
+  };
+  const saveLearning = async () => {
+    if (!learningFor || !learningInterpretation.trim() || !nextInvestigation.trim()) return;
+    setSaving(true);
+    try { await saveExperimentLearning(learningFor.comparisonId, { question: selectedExperiment?.question ?? "What did this comparison establish?", interpretation: learningInterpretation, hypothesisStatus: learningStatus, nextInvestigation }); setLearningFor(null); setLearningInterpretation(""); setNextInvestigation(""); await onRefresh(); onSelect(detail.investigation.investigationId); onFeedback("Human learning outcome saved separately from deterministic findings."); }
+    catch (error) { onFeedback(journalErrorMessage(error)); } finally { setSaving(false); }
+  };
+  const assessmentLabel = (value: ExperimentComparison["assessment"]) => value === "insufficient_information" ? "insufficient information" : value.replaceAll("_", " ");
+  return <section className="lab-card experiments-section comparison-workspace" aria-labelledby="comparison-title"><div className="section-heading"><div><p className="eyebrow">EVIDENCE COMPARISON · B2.3</p><h2 id="comparison-title">Compare selected records</h2></div></div><p className="lab-footnote">Only saved, authentic records are eligible. Differences describe measurements or metadata; they do not explain their cause or establish a shared transmitter.</p>{experiments.length === 0 ? <p className="muted-text">Save an experiment plan before preserving a comparison.</p> : <><label className="form-label">Experiment<select value={selectedExperiment?.experimentId ?? ""} onChange={(event) => setExperimentId(event.target.value)}>{experiments.map((item) => <option key={item.experimentId} value={item.experimentId}>{item.question}</option>)}</select></label><div className="comparison-selectors"><label className="form-label">Baseline<select value={baselineKey} onChange={(event) => setBaselineKey(event.target.value)}><option value="">Choose baseline</option>{candidates.map((item) => <option key={key(item)} value={key(item)}>{sourceLabel(item)}</option>)}</select></label><label className="form-label">Follow-up<select value={followUpKey} onChange={(event) => setFollowUpKey(event.target.value)}><option value="">Choose follow-up</option>{candidates.map((item) => <option key={key(item)} value={key(item)}>{sourceLabel(item)}</option>)}</select></label></div><button className="secondary-button" onClick={() => void compare()} disabled={saving || !selectedExperiment}>Save comparison</button>{(selectedExperiment?.comparisons ?? []).length > 0 && <div className="comparison-list">{selectedExperiment?.comparisons?.map((comparison) => <article className="comparison-card" key={comparison.comparisonId}><div className="experiment-card-header"><div><span className={`experiment-status status-${comparison.assessment}`}><strong>{assessmentLabel(comparison.assessment)}</strong></span><strong>{comparison.baseline.sourceType}:{comparison.baseline.sourceId} → {comparison.followUp.sourceType}:{comparison.followUp.sourceId}</strong></div><code>{comparison.algorithmVersion}</code></div><p className="lab-footnote">Different records may represent different physical sources. This comparison does not establish shared transmitter identity.</p><div className="comparison-sources"><button className="text-button" onClick={() => { const item = sourceFor(`${comparison.baseline.sourceType}:${comparison.baseline.sourceId}`); if (item) openSource(item); }}>Open baseline</button><button className="text-button" onClick={() => { const item = sourceFor(`${comparison.followUp.sourceType}:${comparison.followUp.sourceId}`); if (item) openSource(item); }}>Open follow-up</button></div>{comparison.values.length > 0 ? <div className="comparison-values">{comparison.values.map((value) => <div key={value.property}><strong>{value.label}</strong><span>{value.baseline} → {value.followUp}{value.difference != null ? ` · difference ${value.difference.toFixed(6)} ${value.unit ?? ""}` : ""}</span><small>{value.interpretation}</small></div>)}</div> : <p className="muted-text">No numeric difference was supported by the stored measurements.</p>}<details><summary>Limitations and next investigations</summary><ul>{comparison.limitations.map((item) => <li key={item}>{item}</li>)}</ul><ul>{comparison.recommendations.map((item) => <li key={item}>{item}</li>)}</ul></details>{comparison.learning ? <div className="learning-record"><span className="claim-label human-label">HUMAN LEARNING · {comparison.learning.hypothesisStatus}</span><p><strong>Interpretation:</strong> {comparison.learning.interpretation}</p><p><strong>Next investigation:</strong> {comparison.learning.nextInvestigation}</p></div> : <button className="secondary-button" onClick={() => setLearningFor(comparison)}>Record what was learned</button>}</article>)}</div>}</>}</section>;
+}
+
+function comparisonFrequency(value: number | null) {
+  if (value == null || !Number.isFinite(value)) return "frequency unknown";
+  const absolute = Math.abs(value);
+  if (absolute >= 1_000_000) return `${(value / 1_000_000).toFixed(3)} MHz`;
+  if (absolute >= 1_000) return `${(value / 1_000).toFixed(1)} kHz`;
+  return `${value.toFixed(0)} Hz`;
+}
+
+function comparisonRate(value: number | null) {
+  if (value == null || !Number.isFinite(value)) return "sample rate unknown";
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(3)} MS/s`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)} kS/s`;
+  return `${value.toFixed(0)} samples/s`;
+}
+
+function comparisonDate(value: number | null) {
+  return value == null ? "time unknown" : new Date(value).toLocaleString();
+}
+
+function comparisonSourceType(value: string) {
+  return value === "lab_capture" ? "I/Q capture" : value === "survey_candidate" ? "Survey candidate" : value === "observation" ? "Decoder observation" : "Journal session";
+}
+
+function comparisonEvidenceLabel(item: EvidenceReference, linked: boolean) {
+  const details = [
+    comparisonSourceType(item.sourceType),
+    comparisonFrequency(item.frequencyHz),
+    comparisonDate(item.recordedAtMs),
+  ];
+  if (item.captureDatatype) details.push(item.captureDatatype);
+  if (item.captureSampleRateHz != null) details.push(comparisonRate(item.captureSampleRateHz));
+  if (item.captureDurationSeconds != null) details.push(`${item.captureDurationSeconds.toFixed(3)} s`);
+  if (item.prominenceDb != null) details.push(`${item.prominenceDb.toFixed(1)} dB relative`);
+  return `${linked ? "Linked · " : "Other authentic · "}${item.title || comparisonSourceType(item.sourceType)} · ${details.join(" · ")}`;
+}
+
+function comparisonValueDisplay(value: ComparisonValue) {
+  if (["center_frequency_hz", "sample_rate_hz", "duration_seconds"].includes(value.property)) return [value.baseline, value.followUp].map((item) => {
+    const numeric = Number(item.split(" ")[0]);
+    if (!Number.isFinite(numeric)) return item;
+    if (value.property === "center_frequency_hz") return comparisonFrequency(numeric);
+    if (value.property === "sample_rate_hz") return comparisonRate(numeric);
+    return `${numeric.toFixed(2).replace(/\.00$/, "")} s`;
+  });
+  return [value.baseline, value.followUp];
+}
+
+function ExperimentComparisonWorkspace({ detail, evidence, onRefresh, onSelect, onFeedback, onOpenJournal, onOpenSurvey, onOpenCapture }: {
+  detail: InvestigationDetail; evidence: EvidenceReference[]; onRefresh: () => Promise<void>; onSelect: (id: string) => void; onFeedback: (message: string) => void;
+  onOpenJournal: (runId: string, context?: ResearchReturnContext) => void; onOpenSurvey: (runId: string, context?: ResearchReturnContext) => void; onOpenCapture: (captureId: string, context?: ResearchReturnContext) => void;
+}) {
+  const experiments = detail.experiments ?? [];
+  const [experimentId, setExperimentId] = useState(experiments[0]?.experimentId ?? "");
+  const [baselineKey, setBaselineKey] = useState("");
+  const [followUpKey, setFollowUpKey] = useState("");
+  const [search, setSearch] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [saving, setSaving] = useState(false);
+  const [learningFor, setLearningFor] = useState<ExperimentComparison | null>(null);
+  const [learningInterpretation, setLearningInterpretation] = useState("");
+  const [learningStatus, setLearningStatus] = useState<ExperimentLearning["hypothesisStatus"]>("unresolved");
+  const [nextInvestigation, setNextInvestigation] = useState("");
+  const [learningError, setLearningError] = useState<string | null>(null);
+  const selectedExperiment = experiments.find((item) => item.experimentId === experimentId) ?? experiments[0];
+  const selectedLinks = new Set((selectedExperiment?.evidence ?? []).map((item) => `${item.sourceType}:${item.sourceId}`));
+  const linkedInvestigationEvidence = new Set(detail.evidence.map((item) => `${item.sourceType}:${item.sourceId}`));
+  const candidates = evidence
+    .filter((item) => item.available && ["lab_capture", "survey_candidate", "journal_session", "observation"].includes(item.sourceType))
+    .filter((item) => sourceFilter === "all" || item.sourceType === sourceFilter)
+    .filter((item) => {
+      const query = search.trim().toLowerCase();
+      if (!query) return true;
+      return `${item.title} ${item.summary} ${item.sourceType} ${item.sourceId} ${comparisonEvidenceLabel(item, false)}`.toLowerCase().includes(query);
+    })
+    .sort((left, right) => {
+      const leftLinked = selectedLinks.has(`${left.sourceType}:${left.sourceId}`) || linkedInvestigationEvidence.has(`${left.sourceType}:${left.sourceId}`);
+      const rightLinked = selectedLinks.has(`${right.sourceType}:${right.sourceId}`) || linkedInvestigationEvidence.has(`${right.sourceType}:${right.sourceId}`);
+      if (leftLinked !== rightLinked) return leftLinked ? -1 : 1;
+      return (right.recordedAtMs ?? 0) - (left.recordedAtMs ?? 0);
+    });
+  const allCandidates = evidence.filter((item) => item.available && ["lab_capture", "survey_candidate", "journal_session", "observation"].includes(item.sourceType));
+  const sourceFor = (value: string) => allCandidates.find((item) => `${item.sourceType}:${item.sourceId}` === value);
+  const openSource = (item: EvidenceReference) => {
+    const context = { investigationId: detail.investigation.investigationId, experimentId: selectedExperiment?.experimentId };
+    if (item.sourceType === "lab_capture") onOpenCapture(item.sourceId, context);
+    else if (item.sourceType === "survey_candidate" && item.surveyRunId) onOpenSurvey(item.surveyRunId, context);
+    else if (item.journalRunId) onOpenJournal(item.journalRunId, context);
+  };
+  const compare = async () => {
+    const baseline = sourceFor(baselineKey);
+    const followUp = sourceFor(followUpKey);
+    if (!selectedExperiment || !baseline || !followUp || baselineKey === followUpKey) { onFeedback("Choose two different authentic records. Baseline and follow-up cannot be the same source."); return; }
+    setSaving(true);
+    try { await createExperimentComparison(selectedExperiment.experimentId, { baseline: { sourceType: baseline.sourceType, sourceId: baseline.sourceId }, followUp: { sourceType: followUp.sourceType, sourceId: followUp.sourceId } }); await onRefresh(); onSelect(detail.investigation.investigationId); onFeedback("Comparison saved. Metadata compatibility does not establish signal similarity or transmitter identity."); }
+    catch (error) { onFeedback(journalErrorMessage(error)); } finally { setSaving(false); }
+  };
+  const openLearning = (comparison: ExperimentComparison) => {
+    setLearningFor(comparison);
+    setLearningInterpretation(comparison.learning?.interpretation ?? "");
+    setLearningStatus(comparison.learning?.hypothesisStatus ?? "unresolved");
+    setNextInvestigation(comparison.learning?.nextInvestigation ?? "");
+    setLearningError(null);
+  };
+  const cancelLearning = () => { setLearningFor(null); setLearningInterpretation(""); setNextInvestigation(""); setLearningError(null); };
+  const saveLearning = async () => {
+    if (!learningFor) return;
+    if (!learningInterpretation.trim() || !nextInvestigation.trim()) { setLearningError("Add an interpretation and a suggested next investigation before saving."); return; }
+    setSaving(true);
+    try { await saveExperimentLearning(learningFor.comparisonId, { question: selectedExperiment?.question ?? "What did this comparison establish?", interpretation: learningInterpretation, hypothesisStatus: learningStatus, nextInvestigation }); cancelLearning(); await onRefresh(); onSelect(detail.investigation.investigationId); onFeedback("Human learning outcome saved separately from deterministic findings."); }
+    catch (error) { setLearningError(journalErrorMessage(error)); } finally { setSaving(false); }
+  };
+  const assessmentLabel = (value: ExperimentComparison["assessment"]) => value === "insufficient_information" ? "insufficient information" : value.replaceAll("_", " ");
+  const sourceByKey = (sourceType: string, sourceId: string) => allCandidates.find((item) => item.sourceType === sourceType && item.sourceId === sourceId);
+  return <section className="lab-card experiments-section comparison-workspace" aria-labelledby="comparison-title">
+    <div className="section-heading"><div><p className="eyebrow">EVIDENCE COMPARISON · B2.3</p><h2 id="comparison-title">Compare selected records</h2></div></div>
+    <p className="lab-footnote">This workspace compares stored evidence properties only. It does not establish signal similarity, a shared transmitter, calibrated power, SNR, or causation.</p>
+    {experiments.length === 0 ? <p className="muted-text">Save an experiment plan before preserving a comparison.</p> : <>
+      <div className="comparison-question"><p className="eyebrow">SELECTED EXPERIMENT QUESTION</p><p><strong>{selectedExperiment?.question}</strong></p><p className="lab-footnote">The comparison below can inform this question, but software will not mark it resolved automatically.</p></div>
+      <label className="form-label">Experiment<select value={selectedExperiment?.experimentId ?? ""} onChange={(event) => { setExperimentId(event.target.value); setBaselineKey(""); setFollowUpKey(""); }}>{experiments.map((item) => <option key={item.experimentId} value={item.experimentId}>{item.question}</option>)}</select></label>
+      <div className="comparison-search"><label className="form-label">Find authentic evidence<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="frequency, date, capture name, source ID…" /></label><label className="form-label">Type<select value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value)}><option value="all">All authentic records</option><option value="lab_capture">I/Q captures</option><option value="survey_candidate">Survey candidates</option><option value="observation">Decoder observations</option><option value="journal_session">Journal sessions</option></select></label></div>
+      <div className="comparison-selectors"><label className="form-label">Baseline<select aria-label="Baseline evidence" value={baselineKey} onChange={(event) => setBaselineKey(event.target.value)}><option value="">Choose baseline</option>{candidates.map((item) => <option key={`${item.sourceType}:${item.sourceId}`} value={`${item.sourceType}:${item.sourceId}`}>{comparisonEvidenceLabel(item, selectedLinks.has(`${item.sourceType}:${item.sourceId}`) || linkedInvestigationEvidence.has(`${item.sourceType}:${item.sourceId}`))}</option>)}</select><small className="field-help">{sourceFor(baselineKey)?.sourceId ?? "No record selected"}</small></label><label className="form-label">Follow-up<select aria-label="Follow-up evidence" value={followUpKey} onChange={(event) => setFollowUpKey(event.target.value)}><option value="">Choose follow-up</option>{candidates.map((item) => <option key={`${item.sourceType}:${item.sourceId}`} value={`${item.sourceType}:${item.sourceId}`}>{comparisonEvidenceLabel(item, selectedLinks.has(`${item.sourceType}:${item.sourceId}`) || linkedInvestigationEvidence.has(`${item.sourceType}:${item.sourceId}`))}</option>)}</select><small className="field-help">{sourceFor(followUpKey)?.sourceId ?? "No record selected"}</small></label></div>
+      <p className="lab-footnote">{candidates.length} matching authentic record{candidates.length === 1 ? "" : "s"}. Linked investigation or experiment evidence is listed first; search reveals other records without changing their source identity.</p>
+      <button className="secondary-button" onClick={() => void compare()} disabled={saving || !selectedExperiment || !baselineKey || !followUpKey}>Save comparison</button>
+      {(selectedExperiment?.comparisons ?? []).length > 0 && <div className="comparison-list">{selectedExperiment?.comparisons?.map((comparison) => {
+        const baseline = sourceByKey(comparison.baseline.sourceType, comparison.baseline.sourceId);
+        const followUp = sourceByKey(comparison.followUp.sourceType, comparison.followUp.sourceId);
+        const signalValues = comparison.values.filter((value) => value.property.includes("prominence") || value.property.includes("peak") || value.property.includes("fft"));
+        const metadataValues = comparison.values.filter((value) => !signalValues.includes(value));
+        return <article className="comparison-card" key={comparison.comparisonId}>
+          <div className="experiment-card-header"><div><span className={`experiment-status status-${comparison.assessment}`}><strong>Metadata compatibility: {assessmentLabel(comparison.assessment)}</strong></span><strong>{comparisonDate(comparison.createdAtMs)}</strong></div><code>{comparison.algorithmVersion}</code></div>
+          <div className="comparison-sources"><span><strong>Baseline:</strong> {baseline ? comparisonEvidenceLabel(baseline, true) : `${comparisonSourceType(comparison.baseline.sourceType)} · source unavailable`}<button className="text-button" onClick={() => baseline && openSource(baseline)} disabled={!baseline}>Open source</button></span><span><strong>Follow-up:</strong> {followUp ? comparisonEvidenceLabel(followUp, true) : `${comparisonSourceType(comparison.followUp.sourceType)} · source unavailable`}<button className="text-button" onClick={() => followUp && openSource(followUp)} disabled={!followUp}>Open source</button></span></div>
+          <section className="comparison-result-group"><p className="eyebrow">ACQUISITION METADATA</p>{metadataValues.length > 0 ? <div className="comparison-values">{metadataValues.map((value) => { const display = comparisonValueDisplay(value); return <div key={value.property}><strong>{value.label}</strong><span>Baseline: {display[0]} · Follow-up: {display[1]}</span><small>{value.interpretation}</small></div>; })}</div> : <p className="muted-text">No acquisition metadata was available for this pair.</p>}</section>
+          <section className="comparison-result-group"><p className="eyebrow">SIGNAL MEASUREMENTS</p>{signalValues.length > 0 ? <div className="comparison-values">{signalValues.map((value) => <div key={value.property}><strong>{value.label}</strong><span>Baseline: {value.baseline} · Follow-up: {value.followUp}</span><small>{value.interpretation}</small></div>)}</div> : <p className="warning-callout"><strong>Not evaluated:</strong> no durable compatible FFT or other signal-measurement result is stored for this comparison. Recording metadata compatibility is not spectral similarity.</p>}</section>
+          <section className="comparison-result-group"><p className="eyebrow">QUESTION AND UNCERTAINTY</p><p><strong>Question status:</strong> Not resolved by this comparison. It can guide review, but it does not establish why the records differ or whether they represent the same source.</p><ul>{comparison.limitations.map((item) => <li key={item}>{item}</li>)}</ul>{comparison.recommendations.length > 0 && <><p><strong>Necessary follow-up:</strong></p><ul>{comparison.recommendations.map((item) => <li key={item}>{item}</li>)}</ul></>}</section>
+          {comparison.learning ? <div className="learning-record"><p className="eyebrow">HUMAN LEARNING</p><p><strong>{comparison.learning.hypothesisStatus === "qualified" ? "Inconclusive / qualified" : comparison.learning.hypothesisStatus}</strong> · {comparison.learning.interpretation}</p><p><strong>Next investigation:</strong> {comparison.learning.nextInvestigation}</p><button className="text-button" onClick={() => openLearning(comparison)}>Edit learning</button></div> : <button className="secondary-button" onClick={() => openLearning(comparison)}>Record learning</button>}
+        </article>;
+      })}</div>}
+      {learningFor && <div className="comparison-learning-form" role="region" aria-labelledby="comparison-learning-title"><p className="eyebrow">HUMAN-AUTHORED RESEARCH NOTE</p><h3 id="comparison-learning-title">{learningFor.learning ? "Edit learning outcome" : "Record what was learned"}</h3><p className="lab-footnote">This note is separate from instrument-derived findings and does not complete the experiment.</p><label className="form-label">Interpretation<textarea rows={4} value={learningInterpretation} onChange={(event) => setLearningInterpretation(event.target.value)} placeholder="What do these records support, weaken, or leave unresolved?" /></label><label className="form-label">Assessment<select value={learningStatus} onChange={(event) => setLearningStatus(event.target.value as ExperimentLearning["hypothesisStatus"])}><option value="supported">Supported</option><option value="weakened">Weakened</option><option value="unresolved">Unresolved</option><option value="qualified">Inconclusive / qualified</option></select></label><label className="form-label">Suggested next investigation<textarea rows={3} value={nextInvestigation} onChange={(event) => setNextInvestigation(event.target.value)} placeholder="What evidence would reduce the remaining uncertainty?" /></label>{learningError && <p className="warning-callout" role="alert">{learningError}</p>}<div className="experiment-actions"><button className="primary-button" onClick={() => void saveLearning()} disabled={saving}>Save learning</button><button className="secondary-button" onClick={cancelLearning} disabled={saving}>Cancel</button></div></div>}
+    </>}
+  </section>;
+}
+
 function Investigations({ investigations, specimens, detail, evidence, error, onSelect, onCreated, onRefresh, onCollection, onOpenCollection, onOpenJournal, onOpenSurvey, onOpenCapture, onHandoff }: {
   investigations: Investigation[]; specimens: CollectionSpecimen[]; detail: InvestigationDetail | null; evidence: EvidenceReference[]; error: string | null;
   onSelect: (id: string) => void; onCreated: () => Promise<void>; onRefresh: () => Promise<void>;
@@ -1807,8 +1991,9 @@ function Investigations({ investigations, specimens, detail, evidence, error, on
     {error && <div className="live-error" role="alert"><strong>Notebook read failed.</strong><span>{error}</span></div>}
      {feedback && <div className="notice" role="status"><div className="notice-icon">i</div><div>{feedback}</div></div>}
      {detail?.researchSummary && <InvestigationGlance summary={detail.researchSummary} entries={detail.entries} />}
-       {detail && <ExperimentPlanner detail={detail} onRefresh={onRefresh} onSelect={onSelect} onFeedback={setFeedback} />}
-       {detail && <ExperimentHandoffs detail={detail} evidence={evidence} onRefresh={onRefresh} onSelect={onSelect} onFeedback={setFeedback} onOpenJournal={onOpenJournal} onOpenSurvey={onOpenSurvey} onOpenCapture={onOpenCapture} onHandoff={onHandoff} />}
+        {detail && <ExperimentPlanner detail={detail} onRefresh={onRefresh} onSelect={onSelect} onFeedback={setFeedback} />}
+        {detail && <ExperimentHandoffs detail={detail} evidence={evidence} onRefresh={onRefresh} onSelect={onSelect} onFeedback={setFeedback} onOpenJournal={onOpenJournal} onOpenSurvey={onOpenSurvey} onOpenCapture={onOpenCapture} onHandoff={onHandoff} />}
+        {detail && <ExperimentComparisonWorkspace detail={detail} evidence={evidence} onRefresh={onRefresh} onSelect={onSelect} onFeedback={setFeedback} onOpenJournal={onOpenJournal} onOpenSurvey={onOpenSurvey} onOpenCapture={onOpenCapture} />}
     <div className="research-layout"><section className="research-list"><div className="section-heading"><div><p className="eyebrow">HUMAN RESEARCH</p><h2>Open notebook <span className="heading-count">{investigations.length}</span></h2></div></div>{investigations.length ? investigations.map((item) => <button className={`journal-session-card ${detail?.investigation.investigationId === item.investigationId ? "selected" : ""}`} key={item.investigationId} onClick={() => onSelect(item.investigationId)}><div><strong>{item.identityStatus.toUpperCase()} · {item.archived ? "ARCHIVED" : "ACTIVE"}</strong><span>{new Date(item.updatedAtMs).toLocaleString()}</span></div><div><span>{item.title}</span><span>{item.evidenceCount} evidence · {item.entryCount} entries</span><span>{item.frequencyHz ? `${(item.frequencyHz / 1_000_000).toFixed(3)} MHz` : "frequency unknown"}</span></div><code>{item.investigationId}</code></button>) : <EmptyState title="Start with an unknown" text="Create a notebook for a real survey, capture or decoder session. Similar frequencies are not linked automatically." action="Create investigation" onAction={() => setShowCreate(true)} compact />}</section>
       <section className="research-detail">{detail ? <><div className="journal-sheet"><div className="journal-header"><div><span className="source-badge real-source-badge"><span className="source-dot" /> HUMAN RESEARCH / OFFLINE</span><h2>{detail.investigation.title}</h2><p>{detail.investigation.identityStatus} identity · updated {new Date(detail.investigation.updatedAtMs).toLocaleString()}</p></div><div><button className="text-button" onClick={() => void rename()}>Rename</button><button className="text-button" onClick={() => void archiveInvestigation(detail.investigation.investigationId, !detail.investigation.archived).then(onRefresh)}>{detail.investigation.archived ? "Restore" : "Archive"}</button></div></div>{detail.investigation.description && <p className="journal-note">{detail.investigation.description}</p>}<div className="stats-row"><Stat label="Evidence" value={detail.evidence.length} /><Stat label="Entries" value={detail.entries.length} /><Stat label="Guide" value={detail.fieldGuideVersion} /><Stat label="Identity" value="Not automatic" /></div></div>
           <section className="lab-card field-guide-panel research-summary-panel"><p className="eyebrow">FIELD GUIDE · {detail.fieldGuideVersion}</p><p className="summary-version-label">RESEARCH SUMMARY · {summary?.summaryVersion ?? detail.fieldGuideVersion}</p><h2>What did we learn?</h2>{linkedEvidence.length === 0 ? <div className="guide-empty"><strong>Attach authentic evidence to ground this guide.</strong><p>These explanations use saved survey, capture or decoder metadata. With no linked record, RF Pokédex will not manufacture a finding.</p><button className="secondary-button" onClick={() => setShowEvidencePicker(true)}>Attach evidence</button></div> : summary ? <><div className="summary-state"><span><strong>{summary.availableEvidenceCount}</strong> available evidence</span><span><strong>{summary.unavailableEvidenceCount}</strong> unavailable links</span><span><strong>{detail.investigation.identityStatus}</strong> identity state</span></div><section className="summary-group"><p className="eyebrow">WHAT WAS OBSERVED</p><h3>Measured facts</h3>{renderSummaryItems(summary.measuredFacts, "No supported measured facts are available from the linked records.")}</section><section className="summary-group"><p className="eyebrow">WHAT IT MAY SUGGEST</p><h3>Interpretations</h3>{renderSummaryItems(summary.interpretations, "No evidence-backed interpretation is applicable yet.")}</section><section className="summary-group"><p className="eyebrow">WHAT REMAINS UNCERTAIN</p><h3>Unknowns and limitations</h3>{renderSummaryItems(summary.unknowns, "No additional limitation was derived from the linked records.")}</section>{summary.conflicts.length > 0 && <section className="summary-group summary-conflicts"><p className="eyebrow">DATA REVIEW</p><h3>Conflicting metadata</h3><div className="summary-items">{summary.conflicts.map((conflict) => <article className="summary-item" key={conflict.conflictId}><div className="summary-item-heading"><h3>{conflict.field}</h3><span className="summary-reason">do not reconcile automatically</span></div><p>{conflict.statement}</p>{renderSummaryCitations(conflict.citations)}</article>)}</div></section>}<section className="summary-group"><p className="eyebrow">USEFUL NEXT STEPS</p><h3>Suggested experiments</h3>{summary.recommendations.length ? <div className="summary-items">{summary.recommendations.map((recommendation) => <article className="summary-item" key={recommendation.recommendationId}><div className="summary-item-heading"><h3>{recommendation.title}</h3><span className="summary-destination">Suggestion · {recommendation.destination}</span></div><p><strong>Question:</strong> {recommendation.question}</p><p>{recommendation.statement}</p>{renderSummaryCitations(recommendation.citations)}</article>)}</div> : <p className="muted-text">No evidence-backed next step is available yet.</p>}</section></> : <div className="guide-grid">{detail.fieldGuide.map((card) => <article key={card.ruleId}><h3>{card.title}</h3><p><strong>Measured</strong> {card.measured}</p><p><strong>May suggest</strong> {card.maySuggest}</p><p><strong>Unknown</strong> {card.unknown}</p><p><strong>Next experiment</strong> {card.nextExperiment}</p></article>)}</div>}</section>
