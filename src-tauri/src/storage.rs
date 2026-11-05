@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-const SCHEMA_VERSION: i32 = 14;
+pub(crate) const SCHEMA_VERSION: i32 = 15;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -343,7 +343,7 @@ impl JournalStore {
         Self::open(path)
     }
 
-    fn with_connection<T>(
+    pub(crate) fn with_connection<T>(
         &self,
         operation: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -2996,6 +2996,29 @@ fn migrate(connection: &Connection) -> Result<(), String> {
             .map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
     }
+    if version < 15 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        let tables = ["assistant_conversations", "assistant_messages", "assistant_settings"];
+        let present = tables.iter().try_fold(0, |count, table| {
+            transaction
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|exists| count + (exists > 0) as usize)
+                .map_err(db_error)
+        })?;
+        if present != 0 && present != tables.len() {
+            return Err("journal schema v15 is partially initialized: assistant tables are incomplete".into());
+        }
+        if present == 0 {
+            transaction.execute_batch("CREATE TABLE assistant_conversations (conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 200), created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE TABLE assistant_messages (message_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES assistant_conversations(conversation_id) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL, provider TEXT, model TEXT, status TEXT NOT NULL CHECK(status IN ('complete','pending','canceled','failed')), sequence_no INTEGER NOT NULL, created_at_ms INTEGER NOT NULL); CREATE INDEX assistant_messages_conversation ON assistant_messages(conversation_id, sequence_no); CREATE TABLE assistant_settings (settings_id INTEGER PRIMARY KEY CHECK(settings_id = 1), provider TEXT NOT NULL CHECK(provider IN ('ollama','openai')), ollama_endpoint TEXT NOT NULL, ollama_model TEXT, openai_model TEXT NOT NULL, context_message_limit INTEGER NOT NULL CHECK(context_message_limit BETWEEN 2 AND 100), context_char_limit INTEGER NOT NULL CHECK(context_char_limit BETWEEN 4000 AND 200000), updated_at_ms INTEGER NOT NULL); INSERT INTO assistant_settings (settings_id, provider, ollama_endpoint, ollama_model, openai_model, context_message_limit, context_char_limit, updated_at_ms) VALUES (1, 'ollama', 'http://127.0.0.1:11434', NULL, 'gpt-4.1-mini', 24, 48000, 0);").map_err(db_error)?;
+        }
+        transaction.execute_batch("PRAGMA user_version = 15;").map_err(db_error)?;
+        verify_database_integrity_transaction(&transaction)?;
+        transaction.commit().map_err(db_error)?;
+    }
     verify_database_integrity(connection)?;
     Ok(())
 }
@@ -3254,7 +3277,8 @@ fn lab_capture_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LabCapture>
 }
 
 fn recover_incomplete(connection: &Connection) -> Result<(), String> {
-    connection.execute("UPDATE sessions SET outcome = 'interrupted', ended_at_ms = COALESCE(ended_at_ms, CAST(strftime('%s','now') AS INTEGER) * 1000), listening_duration_ms = CASE WHEN started_at_ms IS NULL THEN NULL ELSE (COALESCE(ended_at_ms, CAST(strftime('%s','now') AS INTEGER) * 1000) - started_at_ms) END WHERE outcome IS NULL", []).map(|_| ()).map_err(db_error)
+    connection.execute("UPDATE sessions SET outcome = 'interrupted', ended_at_ms = COALESCE(ended_at_ms, CAST(strftime('%s','now') AS INTEGER) * 1000), listening_duration_ms = CASE WHEN started_at_ms IS NULL THEN NULL ELSE (COALESCE(ended_at_ms, CAST(strftime('%s','now') AS INTEGER) * 1000) - started_at_ms) END WHERE outcome IS NULL", []).map_err(db_error)?;
+    connection.execute("UPDATE assistant_messages SET status = 'failed', content = CASE WHEN trim(content) = '' THEN '[Generation interrupted when RF Pokédex closed.]' ELSE content || char(10) || char(10) || '[Generation interrupted when RF Pokédex closed.]' END WHERE status = 'pending'", []).map(|_| ()).map_err(db_error)
 }
 
 fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalSession> {

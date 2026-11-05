@@ -1,4 +1,5 @@
 mod discovery;
+mod assistant;
 mod iq_capture;
 mod live_rtl433;
 mod receiver_discovery;
@@ -27,6 +28,7 @@ pub fn run() {
             let journal =
                 storage::JournalStore::open(journal_path).map_err(std::io::Error::other)?;
             app.manage(journal.clone());
+            app.manage(assistant::AssistantManager::default());
             let ownership = receiver_ownership::ReceiverOwnership::default();
             app.manage(ownership.clone());
             app.manage(live_rtl433::DecoderManager::with_storage_and_ownership(
@@ -99,6 +101,18 @@ pub fn run() {
             storage::attach_experiment_evidence,
             storage::list_collection_specimens,
             storage::create_collection_specimen,
+            assistant::get_assistant_config,
+            assistant::save_assistant_config,
+            assistant::list_assistant_conversations,
+            assistant::get_assistant_conversation,
+            assistant::create_assistant_conversation,
+            assistant::rename_assistant_conversation,
+            assistant::delete_assistant_conversation,
+            assistant::list_ollama_models,
+            assistant::list_openai_models,
+            assistant::test_assistant_connection,
+            assistant::send_assistant_message,
+            assistant::cancel_assistant_generation,
             spectrum_lab::list_lab_captures,
             spectrum_lab::import_iq_recording,
             spectrum_lab::import_iq_files,

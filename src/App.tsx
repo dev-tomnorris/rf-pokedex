@@ -1,4 +1,4 @@
-import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, useEffect, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 import sampleJsonl from "./fixtures/sample-observations.jsonl?raw";
 import emptyJsonl from "./fixtures/empty.jsonl?raw";
 import { parseSyntheticJsonl } from "./fixtureParser";
@@ -31,8 +31,10 @@ import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { IQ_SAMPLE_RATE_HZ, NOAA_TUNING_FREQUENCY_HZ, startIqCapture, stopIqCapture, type CaptureEvent, type CaptureState } from "./iqCapture";
 import { proposeCaptureCenter, startDiscoverySurvey, stopDiscoverySurvey, type SurveyCandidate, type SurveyEvent, type SurveyWindow } from "./discovery";
 import { addResearchEntry, archiveInvestigation, attachExperimentEvidence, createCollectionSpecimen, createExperiment, createInvestigation, getInvestigation, linkInvestigationEvidence, listCollectionSpecimens, listInvestigationEvidence, listInvestigations, recordExperimentOutcome, updateInvestigation, type CollectionSpecimen, type EvidenceInput, type EvidenceReference, type Investigation, type InvestigationDetail, type EntryType, type IdentityStatus, type HypothesisStatus, type ResearchSummary, type ResearchSummaryCitation, type ResearchSummaryItem, type ResearchExperiment, type ExperimentStatus } from "./research";
+import { AssistantPanel } from "./AssistantPanel";
+import { Settings } from "./Settings";
 
-type View = "explore" | "laboratory" | "collection" | "journal" | "investigations";
+type View = "explore" | "laboratory" | "collection" | "journal" | "investigations" | "settings";
 type ReceiverStatus = "idle" | "loading" | "ready" | "error";
 type SurveyProfile = "fm_broadcast" | "noaa_weather" | "manual";
 type ResearchReturnContext = { investigationId: string; experimentId?: string };
@@ -124,6 +126,8 @@ function RealDiscoveryBadge() {
 
 function App() {
   const [view, setView] = useState<View>("explore");
+  const [assistantOpen, setAssistantOpen] = useState(true);
+  const [assistantWidth, setAssistantWidth] = useState(380);
   const [result, setResult] = useState<ParseResult | null>(null);
   const [selected, setSelected] = useState<NormalizedObservation | null>(null);
   const [loading, setLoading] = useState(false);
@@ -212,6 +216,12 @@ function App() {
     window.addEventListener("error", onError);
     window.addEventListener("unhandledrejection", onRejection);
     return () => { window.removeEventListener("error", onError); window.removeEventListener("unhandledrejection", onRejection); };
+  }, []);
+
+  useEffect(() => {
+    const openSettings = () => setView("settings");
+    window.addEventListener("rf-pokedex:open-settings", openSettings);
+    return () => window.removeEventListener("rf-pokedex:open-settings", openSettings);
   }, []);
 
   useEffect(() => {
@@ -515,7 +525,7 @@ function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${assistantOpen ? "assistant-visible" : "assistant-hidden"}`} style={{ "--assistant-width": `${assistantWidth}px` } as CSSProperties}>
       <aside className="rail">
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
@@ -557,12 +567,18 @@ function App() {
              label="Collection"
              count={discoveriesLoaded && discoveries.length > 0 ? discoveries.length : undefined}
            />
-          <NavItem
-            active={view === "journal"}
-            onClick={() => setView("journal")}
-            icon="▤"
-            label="Journal"
-          />
+           <NavItem
+             active={view === "journal"}
+             onClick={() => setView("journal")}
+             icon="▤"
+             label="Journal"
+           />
+           <NavItem
+             active={view === "settings"}
+             onClick={() => setView("settings")}
+             icon="⚙"
+             label="Settings"
+           />
         </nav>
 
         <div className="rail-spacer" />
@@ -582,6 +598,7 @@ function App() {
             RF POKÉDEX <span>/</span> {view.toUpperCase()}
           </div>
           <div className="topbar-right">
+            {!assistantOpen && <button className="assistant-reopen" onClick={() => setAssistantOpen(true)} aria-label="Open AI research assistant">AI assistant <span>←</span></button>}
             <span className="no-hardware">
               <span className="status-ring" />
               {liveState === "process_running"
@@ -681,7 +698,7 @@ function App() {
            />
          )}
           {view === "investigations" && <Investigations investigations={investigations} specimens={collectionSpecimens} detail={investigationDetail} evidence={investigationEvidence} error={investigationError} onSelect={async (id) => { try { setInvestigationDetail(await getInvestigation(id)); setInvestigationError(null); } catch (error) { setInvestigationError(journalErrorMessage(error)); } }} onCreated={async () => { setInvestigations(await listInvestigations()); setInvestigationsLoaded(true); }} onRefresh={async () => { setInvestigations(await listInvestigations()); setInvestigationEvidence(await listInvestigationEvidence()); }} onCollection={async (request) => { await createCollectionSpecimen(request); setCollectionSpecimens(await listCollectionSpecimens()); }} onOpenCollection={() => setView("collection")} onOpenJournal={(runId, context) => void openResearchJournal(runId, context ?? { investigationId: investigationDetail?.investigation.investigationId ?? "" })} onOpenSurvey={(runId, context) => void openResearchJournal(runId, context ?? { investigationId: investigationDetail?.investigation.investigationId ?? "" })} onOpenCapture={(captureId, context) => void openResearchCapture(captureId, context ?? { investigationId: investigationDetail?.investigation.investigationId ?? "" })} onHandoff={beginExperimentHandoff} />}
-        {view === "journal" && (
+         {view === "journal" && (
           <Journal
             result={result}
             sessions={journalSessions}
@@ -700,8 +717,11 @@ function App() {
             onLoad={() => loadFixture()}
             onLoadEmpty={() => loadFixture(emptyJsonl)}
           />
-        )}
-      </main>
+         )}
+         {view === "settings" && <Settings />}
+       </main>
+
+      <AssistantPanel open={assistantOpen} width={assistantWidth} onCollapse={() => setAssistantOpen(false)} onWidthChange={setAssistantWidth} />
 
       {selected && (
         <ObservationDetail
