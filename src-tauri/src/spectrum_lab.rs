@@ -3,12 +3,15 @@ use rustfft::{FftPlanner, num_complex::Complex};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::f32::consts::PI;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use tauri::State;
 
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const MAX_WATERFALL_ROWS: usize = 96;
 const ALGORITHM_VERSION: &str = "rf-pokedex-dsp-1";
+const FEATURE_SCHEMA_VERSION: &str = "rf-pokedex-features-1";
+const MAX_FEATURE_WINDOWS: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +101,93 @@ pub struct AnalysisResult {
     pub waterfall_end_seconds: f64,
     pub invalid_sample_count: usize,
     pub saturated_sample_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureAnalysisRequest {
+    pub capture_id: String,
+    pub fft_size: usize,
+    pub hop_size: usize,
+    pub window: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpectralPeak {
+    pub offset_hz: f64,
+    pub frequency_hz: Option<f64>,
+    pub level_db: f64,
+    pub prominence_db: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureAnalysis {
+    pub analysis_id: String,
+    pub capture: LabCapture,
+    pub source_sha256: String,
+    pub feature_schema_version: String,
+    pub algorithm_version: String,
+    pub fft_size: usize,
+    pub hop_size: usize,
+    pub window: String,
+    pub window_starts: Vec<usize>,
+    pub coverage_start_sample: usize,
+    pub coverage_end_sample: usize,
+    pub spectral_lower_hz: f64,
+    pub spectral_upper_hz: f64,
+    pub peaks: Vec<SpectralPeak>,
+    pub spectral_centroid_offset_hz: f64,
+    pub spectral_centroid_frequency_hz: Option<f64>,
+    pub spectral_spread_hz: f64,
+    pub spectral_flatness: f64,
+    pub occupied_bandwidth_hz: f64,
+    pub occupancy_threshold_db: f64,
+    pub spectral_floor_db: f64,
+    pub energy_mean: f64,
+    pub energy_coefficient_variation: f64,
+    pub energy_range_db: f64,
+    pub saturated_sample_count: usize,
+    pub invalid_sample_count: usize,
+    pub sampled_complex_count: usize,
+    pub total_complex_count: usize,
+    pub saturation_fraction: f64,
+    pub invalid_fraction: f64,
+    pub warnings: Vec<String>,
+    pub trustworthy_for_comparison: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureComparisonRequest {
+    pub baseline_analysis_id: String,
+    pub follow_up_analysis_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureComparison {
+    pub baseline: FeatureAnalysis,
+    pub follow_up: FeatureAnalysis,
+    pub assessment: String,
+    pub score: Option<f64>,
+    pub values: Vec<ComparisonMetric>,
+    pub similarities: Vec<String>,
+    pub differences: Vec<String>,
+    pub limitations: Vec<String>,
+    pub algorithm_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonMetric {
+    pub label: String,
+    pub baseline: f64,
+    pub follow_up: f64,
+    pub difference: f64,
+    pub unit: String,
+    pub comparable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -424,6 +514,222 @@ pub fn analyze(store: &JournalStore, request: AnalysisRequest) -> Result<Analysi
     })
 }
 
+pub fn extract_features(
+    store: &JournalStore,
+    request: FeatureAnalysisRequest,
+) -> Result<FeatureAnalysis, String> {
+    let capture = store
+        .get_lab_capture(&request.capture_id)
+        .map_err(|error| format!("Laboratory catalog error: {error}"))?
+        .ok_or("Recording reference was not found.")?;
+    if !matches!(request.fft_size, 1024 | 2048 | 4096) {
+        return Err("Feature FFT size must be 1024, 2048, or 4096.".into());
+    }
+    if request.hop_size == 0 || request.hop_size > request.fft_size {
+        return Err("Feature hop size must be between 1 and FFT size.".into());
+    }
+    if request.window != "hann" && request.window != "rectangular" {
+        return Err("Unsupported feature FFT window.".into());
+    }
+    let path = store.lab_capture_path(&capture.capture_id)?;
+    let metadata = fs::metadata(&path)
+        .map_err(|_| "Laboratory file error: the imported recording is missing; feature analysis was not run.".to_string())?;
+    if metadata.len() != capture.data_bytes as u64 {
+        return Err("Laboratory integrity error: the recording size changed after import.".into());
+    }
+    let mut file = File::open(&path).map_err(|e| format!("could not open Laboratory recording: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut hash_buffer = [0_u8; 64 * 1024];
+    let mut hashed_bytes = 0_u64;
+    loop {
+        let count = file.read(&mut hash_buffer).map_err(|e| format!("could not read Laboratory recording: {e}"))?;
+        if count == 0 { break; }
+        hasher.update(&hash_buffer[..count]);
+        hashed_bytes += count as u64;
+    }
+    let observed_hash = format!("{:x}", hasher.finalize());
+    if observed_hash != capture.data_sha256 || hashed_bytes != capture.data_bytes as u64 {
+        return Err("Laboratory integrity error: the imported recording changed after it was saved; feature analysis is blocked.".into());
+    }
+    let (bytes_per_sample, expected_bytes) = match capture.datatype.as_str() {
+        "cu8" => (2usize, capture.sample_count.saturating_mul(2)),
+        "cf32_le" => (8usize, capture.sample_count.saturating_mul(8)),
+        _ => return Err("Unsupported IQ datatype for feature extraction.".into()),
+    };
+    if expected_bytes != capture.data_bytes || capture.sample_count < request.fft_size {
+        return Err("The recording is shorter than the requested feature FFT window.".into());
+    }
+    let window_count = ((capture.sample_count - request.fft_size) / request.hop_size + 1)
+        .min(MAX_FEATURE_WINDOWS)
+        .max(1);
+    let starts = representative_starts(capture.sample_count, request.fft_size, window_count);
+    let mut aggregate_power = vec![0.0_f64; request.fft_size];
+    let mut energies = Vec::with_capacity(starts.len());
+    let mut planner = FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(request.fft_size);
+    for start in &starts {
+        file.seek(SeekFrom::Start((*start * bytes_per_sample) as u64))
+            .map_err(|e| format!("could not seek Laboratory recording: {e}"))?;
+        let mut bytes = vec![0_u8; request.fft_size * bytes_per_sample];
+        file.read_exact(&mut bytes).map_err(|e| format!("could not read feature window: {e}"))?;
+        let (samples, invalid, saturated) = decode_samples(&bytes, &capture.datatype)?;
+        if invalid > 0 || saturated > 0 {
+            // These are retained as warnings below; no samples are silently discarded.
+        }
+        let (power, energy) = fft_power(&samples, &request.window, &*fft);
+        for (target, value) in aggregate_power.iter_mut().zip(power) { *target += value as f64; }
+        energies.push(energy as f64);
+    }
+    let (total_invalid, total_saturated) = scan_quality(&mut file, &capture, bytes_per_sample)?;
+    for value in &mut aggregate_power { *value /= starts.len() as f64; }
+    let shifted = shifted_power(&aggregate_power);
+    let resolution = capture.sample_rate_hz / request.fft_size as f64;
+    let offsets: Vec<f64> = (0..request.fft_size)
+        .map(|i| (i as isize - request.fft_size as isize / 2) as f64 * resolution)
+        .collect();
+    let floor = median(shifted.iter().map(|v| 10.0 * v.max(1.0e-12).log10()).collect());
+    let threshold = floor + 6.0;
+    let levels: Vec<f64> = shifted.iter().map(|v| 10.0 * v.max(1.0e-12).log10()).collect();
+    let peaks = top_peaks(&levels, &offsets, capture.center_frequency_hz, floor);
+    let weighted_power: f64 = shifted.iter().sum::<f64>().max(1.0e-12);
+    let centroid = shifted.iter().zip(&offsets).map(|(power, offset)| power * offset).sum::<f64>() / weighted_power;
+    let spread = (shifted.iter().zip(&offsets).map(|(power, offset)| power * (offset - centroid).powi(2)).sum::<f64>() / weighted_power).sqrt();
+    let arithmetic = weighted_power / shifted.len() as f64;
+    let geometric = shifted.iter().map(|v| v.max(1.0e-12).ln()).sum::<f64>() / shifted.len() as f64;
+    let flatness = (geometric.exp() / arithmetic.max(1.0e-12)).clamp(0.0, 1.0);
+    let occupied: Vec<_> = levels.iter().zip(&offsets).filter(|(level, _)| **level >= threshold).map(|(_, offset)| *offset).collect();
+    let occupied_bandwidth = occupied.last().zip(occupied.first()).map_or(0.0, |(last, first)| last - first + resolution);
+    let energy_mean = energies.iter().sum::<f64>() / energies.len() as f64;
+    let energy_std = (energies.iter().map(|value| (value - energy_mean).powi(2)).sum::<f64>() / energies.len() as f64).sqrt();
+    let energy_min = energies.iter().copied().fold(f64::INFINITY, f64::min).max(1.0e-12);
+    let energy_max = energies.iter().copied().fold(0.0, f64::max).max(1.0e-12);
+    let saturation_fraction = total_saturated as f64 / capture.sample_count.max(1) as f64;
+    let invalid_fraction = total_invalid as f64 / capture.sample_count.max(1) as f64;
+    let mut warnings = Vec::new();
+    if saturation_fraction > 0.0 { warnings.push(format!("{:.2}% of complex samples contain a cu8 endpoint (0 or 255); amplitude and spectral interpretation may be distorted.", saturation_fraction * 100.0)); }
+    if saturation_fraction >= 0.10 { warnings.push("Saturation is at or above the 10% comparison threshold; this analysis remains inspectable but is not eligible for a quantitative similarity score.".into()); }
+    if invalid_fraction > 0.0 { warnings.push(format!("{total_invalid} non-finite cf32 samples were replaced with zero for computation.")); }
+    if capture.center_frequency_hz.is_none() { warnings.push("Center frequency is unknown; results use baseband offsets and cannot establish absolute-frequency alignment.".into()); }
+    let trustworthy = capture.integrity == "verified_at_import" && invalid_fraction == 0.0 && saturation_fraction < 0.10;
+    let analysis_id = format!("feature-{}", &hex_hash(format!("{FEATURE_SCHEMA_VERSION}\0{}\0{}\0{}\0{}", capture.capture_id, request.fft_size, request.hop_size, request.window).as_bytes())[..24]);
+    let result = FeatureAnalysis {
+        analysis_id,
+        source_sha256: capture.data_sha256.clone(),
+        feature_schema_version: FEATURE_SCHEMA_VERSION.into(),
+        algorithm_version: ALGORITHM_VERSION.into(),
+        fft_size: request.fft_size,
+        hop_size: request.hop_size,
+        window: request.window,
+        window_starts: starts.clone(),
+        coverage_start_sample: *starts.first().unwrap_or(&0),
+        coverage_end_sample: starts.last().copied().unwrap_or(0) + request.fft_size,
+        spectral_lower_hz: offsets[0] + capture.center_frequency_hz.unwrap_or(0.0),
+        spectral_upper_hz: offsets.last().copied().unwrap_or(0.0) + capture.center_frequency_hz.unwrap_or(0.0),
+        peaks,
+        spectral_centroid_offset_hz: centroid,
+        spectral_centroid_frequency_hz: capture.center_frequency_hz.map(|center| center + centroid),
+        spectral_spread_hz: spread,
+        spectral_flatness: flatness,
+        occupied_bandwidth_hz: occupied_bandwidth,
+        occupancy_threshold_db: 6.0,
+        spectral_floor_db: floor,
+        energy_mean,
+        energy_coefficient_variation: energy_std / energy_mean.max(1.0e-12),
+        energy_range_db: 10.0 * (energy_max / energy_min).log10(),
+        saturated_sample_count: total_saturated,
+        invalid_sample_count: total_invalid,
+        sampled_complex_count: starts.len() * request.fft_size,
+        total_complex_count: capture.sample_count,
+        saturation_fraction,
+        invalid_fraction,
+        warnings,
+        trustworthy_for_comparison: trustworthy,
+        capture,
+    };
+    store.save_lab_feature_analysis(&result)?;
+    Ok(result)
+}
+
+pub fn compare_features(store: &JournalStore, request: FeatureComparisonRequest) -> Result<FeatureComparison, String> {
+    let baseline = store.get_lab_feature_analysis(&request.baseline_analysis_id)?.ok_or("Baseline feature analysis was not found.")?;
+    let follow_up = store.get_lab_feature_analysis(&request.follow_up_analysis_id)?.ok_or("Comparison feature analysis was not found.")?;
+    let mut limitations: Vec<String> = Vec::new();
+    if baseline.capture.source_kind == "generated_synthetic_fixture" || follow_up.capture.source_kind == "generated_synthetic_fixture" { limitations.push("Synthetic fixtures are not authentic RF evidence and are excluded from quantitative comparison.".into()); }
+    if baseline.capture.sample_rate_hz != follow_up.capture.sample_rate_hz || baseline.fft_size != follow_up.fft_size || baseline.window != follow_up.window { limitations.push("Sample rate, FFT size, or window settings differ; FFT bins are not treated as equivalent.".into()); }
+    let overlap = (baseline.spectral_upper_hz.min(follow_up.spectral_upper_hz) - baseline.spectral_lower_hz.max(follow_up.spectral_lower_hz)).max(0.0);
+    if overlap <= 0.0 || baseline.capture.center_frequency_hz.is_none() || follow_up.capture.center_frequency_hz.is_none() { limitations.push("Absolute spectral coverage is unknown or does not overlap; no frequency-aligned score is reported.".into()); }
+    if baseline.source_sha256 != baseline.capture.data_sha256 || follow_up.source_sha256 != follow_up.capture.data_sha256 { limitations.push("A source digest no longer matches its persisted capture metadata.".into()); }
+    if !baseline.trustworthy_for_comparison || !follow_up.trustworthy_for_comparison { limitations.push("One or both analyses contain quality warnings that exceed the quantitative comparison threshold.".into()); }
+    let comparable = limitations.is_empty();
+    let centroid_delta = baseline.spectral_centroid_frequency_hz.zip(follow_up.spectral_centroid_frequency_hz).map_or(f64::NAN, |(a,b)| b-a);
+    let values = vec![
+        ComparisonMetric { label: "Spectral centroid".into(), baseline: baseline.spectral_centroid_frequency_hz.unwrap_or(baseline.spectral_centroid_offset_hz), follow_up: follow_up.spectral_centroid_frequency_hz.unwrap_or(follow_up.spectral_centroid_offset_hz), difference: centroid_delta, unit: "Hz".into(), comparable },
+        ComparisonMetric { label: "Spectral spread".into(), baseline: baseline.spectral_spread_hz, follow_up: follow_up.spectral_spread_hz, difference: follow_up.spectral_spread_hz - baseline.spectral_spread_hz, unit: "Hz".into(), comparable },
+        ComparisonMetric { label: "Occupied bandwidth".into(), baseline: baseline.occupied_bandwidth_hz, follow_up: follow_up.occupied_bandwidth_hz, difference: follow_up.occupied_bandwidth_hz - baseline.occupied_bandwidth_hz, unit: "Hz".into(), comparable },
+        ComparisonMetric { label: "Spectral flatness".into(), baseline: baseline.spectral_flatness, follow_up: follow_up.spectral_flatness, difference: follow_up.spectral_flatness - baseline.spectral_flatness, unit: "ratio".into(), comparable },
+        ComparisonMetric { label: "Energy variation".into(), baseline: baseline.energy_coefficient_variation, follow_up: follow_up.energy_coefficient_variation, difference: follow_up.energy_coefficient_variation - baseline.energy_coefficient_variation, unit: "coefficient".into(), comparable },
+    ];
+    let score = if comparable {
+        let scale = |value: f64, width: f64| (value / width.max(1.0)).abs().min(1.0);
+        Some((1.0 - (scale(centroid_delta, overlap) + scale(values[1].difference, baseline.spectral_spread_hz.max(follow_up.spectral_spread_hz)) + scale(values[2].difference, overlap) + values[3].difference.abs().min(1.0) + values[4].difference.abs().min(1.0)) / 5.0).clamp(0.0, 1.0))
+    } else { None };
+    let mut similarities = Vec::new();
+    let mut differences = Vec::new();
+    for value in &values {
+        if !value.comparable { continue; }
+        if value.difference.abs() <= if value.unit == "Hz" { overlap * 0.05 } else { 0.05 } { similarities.push(format!("{} is within the 5% comparison tolerance.", value.label)); } else { differences.push(format!("{} differs by {:.3} {}.", value.label, value.difference.abs(), value.unit)); }
+    }
+    let assessment = if comparable { "comparable" } else if limitations.iter().any(|item| item.contains("overlap") || item.contains("settings")) { "not_comparable" } else { "limited" };
+    Ok(FeatureComparison { baseline, follow_up, assessment: assessment.into(), score, values, similarities, differences, limitations, algorithm_version: "rf-pokedex-feature-compare-1".into() })
+}
+
+fn representative_starts(sample_count: usize, fft_size: usize, count: usize) -> Vec<usize> {
+    let last = sample_count - fft_size;
+    (0..count).map(|index| if count == 1 { 0 } else { index * last / (count - 1) }).collect()
+}
+
+fn scan_quality(file: &mut File, capture: &LabCapture, bytes_per_sample: usize) -> Result<(usize, usize), String> {
+    file.seek(SeekFrom::Start(0)).map_err(|e| format!("could not rewind Laboratory recording: {e}"))?;
+    let mut bytes = vec![0_u8; 64 * 1024];
+    let mut invalid = 0;
+    let mut saturated = 0;
+    let mut carry = Vec::new();
+    loop {
+        let read = file.read(&mut bytes).map_err(|e| format!("could not scan recording quality: {e}"))?;
+        if read == 0 { break; }
+        carry.extend_from_slice(&bytes[..read]);
+        let complete = carry.len() / bytes_per_sample * bytes_per_sample;
+        let (ready, remainder) = carry.split_at(complete);
+        if capture.datatype == "cu8" { saturated += ready.chunks_exact(2).filter(|sample| sample.iter().any(|value| *value == 0 || *value == 255)).count(); }
+        else { invalid += ready.chunks_exact(8).filter(|sample| f32::from_le_bytes(sample[0..4].try_into().unwrap()).is_nan() || f32::from_le_bytes(sample[4..8].try_into().unwrap()).is_nan() || !f32::from_le_bytes(sample[0..4].try_into().unwrap()).is_finite() || !f32::from_le_bytes(sample[4..8].try_into().unwrap()).is_finite()).count(); }
+        carry = remainder.to_vec();
+    }
+    Ok((invalid, saturated))
+}
+
+fn fft_power(samples: &[Complex<f32>], window: &str, fft: &dyn rustfft::Fft<f32>) -> (Vec<f32>, f32) {
+    let mut buffer = samples.to_vec();
+    let size = buffer.len();
+    let mut gain = 0.0;
+    for (index, sample) in buffer.iter_mut().enumerate() { let weight = if window == "hann" { 0.5 - 0.5 * (2.0 * PI * index as f32 / size as f32).cos() } else { 1.0 }; *sample *= weight; gain += weight; }
+    let energy = samples.iter().map(|sample| sample.norm_sqr()).sum::<f32>() / samples.len().max(1) as f32;
+    fft.process(&mut buffer);
+    let scale = gain.max(1.0).powi(2);
+    (buffer.into_iter().map(|sample| sample.norm_sqr() / scale).collect(), energy)
+}
+
+fn shifted_power(power: &[f64]) -> Vec<f64> { (0..power.len()).map(|index| power[(index + power.len() / 2) % power.len()]).collect() }
+
+fn median(mut values: Vec<f64>) -> f64 { values.sort_by(|a,b| a.partial_cmp(b).unwrap()); values[values.len() / 2] }
+
+fn top_peaks(levels: &[f64], offsets: &[f64], center: Option<f64>, floor: f64) -> Vec<SpectralPeak> {
+    let mut indices: Vec<usize> = (1..levels.len().saturating_sub(1)).filter(|index| levels[*index] >= levels[index - 1] && levels[*index] >= levels[index + 1]).collect();
+    indices.sort_by(|a,b| levels[*b].partial_cmp(&levels[*a]).unwrap());
+    let mut selected = Vec::new();
+    for index in indices { if selected.iter().all(|other: &usize| index.abs_diff(*other) > 2) { selected.push(index); } if selected.len() == 3 { break; } }
+    selected.into_iter().map(|index| SpectralPeak { offset_hz: offsets[index], frequency_hz: center.map(|value| value + offsets[index]), level_db: levels[index], prominence_db: levels[index] - floor }).collect()
+}
+
 fn parse_sigmf(text: &str, data: &[u8]) -> Result<(String, f64, Option<f64>, usize), String> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("Invalid SigMF JSON: {e}"))?;
@@ -565,7 +871,7 @@ fn hex_hash(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|v| v.as_millis() as i64)
@@ -615,6 +921,39 @@ pub async fn analyze_lab_capture(
 ) -> Result<AnalysisResult, String> {
     let store = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || analyze(&store, request))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn extract_lab_features(
+    state: State<'_, JournalStore>,
+    request: FeatureAnalysisRequest,
+) -> Result<FeatureAnalysis, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || extract_features(&store, request))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_lab_feature_analyses(
+    state: State<'_, JournalStore>,
+    capture_id: String,
+) -> Result<Vec<FeatureAnalysis>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.list_lab_feature_analyses(&capture_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn compare_lab_features(
+    state: State<'_, JournalStore>,
+    request: FeatureComparisonRequest,
+) -> Result<FeatureComparison, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || compare_features(&store, request))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -753,6 +1092,62 @@ mod tests {
         };
         assert!(import(&store, oversized).unwrap_err().contains("128 MiB"));
         drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn feature_extraction_maps_tone_and_persists_reproducibly() {
+        let path = std::env::temp_dir().join(format!("rf-pokedex-feature-tone-{}.sqlite", std::process::id()));
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let size = 8_192;
+        let data: Vec<u8> = (0..size).flat_map(|n| {
+            let phase = 2.0 * PI * 37.0 * n as f32 / 1_024.0;
+            [
+                (128.0 + phase.cos() * 70.0).round() as u8,
+                (128.0 + phase.sin() * 70.0).round() as u8,
+            ]
+        }).collect();
+        let capture = import(&store, ImportRequest { metadata_json: None, metadata_name: String::new(), data_bytes: data, data_name: "tone.cu8".into(), raw_format: Some("cu8".into()), sample_rate_hz: Some(8_192.0), center_frequency_hz: Some(1_000_000.0), title: Some("tone".into()), source_kind: Some("imported_real_user_declared".into()) }).unwrap();
+        let request = FeatureAnalysisRequest { capture_id: capture.capture_id.clone(), fft_size: 1_024, hop_size: 512, window: "rectangular".into() };
+        let first = extract_features(&store, request.clone()).unwrap();
+        let second = extract_features(&store, request).unwrap();
+        assert_eq!(first.analysis_id, second.analysis_id);
+        assert_eq!(first.window_starts, vec![0, 1_024, 2_048, 3_072, 4_096, 5_120, 6_144, 7_168]);
+        assert!((first.peaks[0].offset_hz - 296.0).abs() <= 8.0, "peaks: {:?}", first.peaks);
+        assert!(first.spectral_flatness < 0.1);
+        assert_eq!(store.list_lab_feature_analyses(&capture.capture_id).unwrap().len(), 1);
+        drop(store);
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        assert_eq!(reopened.list_lab_feature_analyses(&capture.capture_id).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(path.with_file_name("lab-captures"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn saturated_feature_analysis_is_visible_but_not_score_eligible() {
+        let path = std::env::temp_dir().join(format!("rf-pokedex-feature-saturated-{}.sqlite", std::process::id()));
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let capture = import(&store, ImportRequest { metadata_json: None, metadata_name: String::new(), data_bytes: (0..2_048).flat_map(|_| [0_u8, 255_u8]).collect(), data_name: "saturated.cu8".into(), raw_format: Some("cu8".into()), sample_rate_hz: Some(8_192.0), center_frequency_hz: Some(1_000_000.0), title: Some("saturated".into()), source_kind: Some("imported_real_user_declared".into()) }).unwrap();
+        let result = extract_features(&store, FeatureAnalysisRequest { capture_id: capture.capture_id, fft_size: 1_024, hop_size: 512, window: "hann".into() }).unwrap();
+        assert!(result.saturation_fraction > 0.9);
+        assert!(!result.trustworthy_for_comparison);
+        assert!(result.warnings.iter().any(|warning| warning.contains("10%")));
+        let _ = std::fs::remove_dir_all(path.with_file_name("lab-captures"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn feature_comparison_rejects_non_overlapping_absolute_coverage() {
+        let path = std::env::temp_dir().join(format!("rf-pokedex-feature-compare-{}.sqlite", std::process::id()));
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let make = |center: f64, name: &str| import(&store, ImportRequest { metadata_json: None, metadata_name: String::new(), data_bytes: vec![128; 4_096], data_name: format!("{name}.cu8"), raw_format: Some("cu8".into()), sample_rate_hz: Some(8_192.0), center_frequency_hz: Some(center), title: Some(name.into()), source_kind: Some("imported_real_user_declared".into()) }).unwrap();
+        let left = make(1_000_000.0, "left");
+        let right = make(2_000_000.0, "right");
+        let feature = |capture: &LabCapture| extract_features(&store, FeatureAnalysisRequest { capture_id: capture.capture_id.clone(), fft_size: 1_024, hop_size: 512, window: "hann".into() }).unwrap();
+        let comparison = compare_features(&store, FeatureComparisonRequest { baseline_analysis_id: feature(&left).analysis_id, follow_up_analysis_id: feature(&right).analysis_id }).unwrap();
+        assert_eq!(comparison.assessment, "not_comparable");
+        assert!(comparison.score.is_none());
+        let _ = std::fs::remove_dir_all(path.with_file_name("lab-captures"));
         let _ = std::fs::remove_file(path);
     }
 }

@@ -3,7 +3,7 @@ use crate::live_rtl433::{
     ExplorationPlan, ExplorationProfileRequest, LiveObservation, MAX_DURATION_SECONDS,
 };
 use crate::receiver_discovery::ReceiverDescriptor;
-use crate::spectrum_lab::LabCapture;
+use crate::spectrum_lab::{FeatureAnalysis, LabCapture};
 use crate::satdump::SatDumpFile;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-pub(crate) const SCHEMA_VERSION: i32 = 18;
+pub(crate) const SCHEMA_VERSION: i32 = 19;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -817,6 +817,50 @@ impl JournalStore {
         let corrections =
             serde_json::to_string(&capture.parameter_corrections).map_err(|e| e.to_string())?;
         self.with_connection(|connection| connection.execute("UPDATE lab_captures SET sample_rate_hz = ?2, center_frequency_hz = ?3, duration_seconds = ?4, parameter_corrections = ?5 WHERE capture_id = ?1", params![capture.capture_id, capture.sample_rate_hz, capture.center_frequency_hz, capture.duration_seconds, corrections]).map(|_| ()).map_err(db_error))
+    }
+
+    pub fn save_lab_feature_analysis(&self, analysis: &FeatureAnalysis) -> Result<(), String> {
+        let parameters = serde_json::to_string(&serde_json::json!({
+            "fftSize": analysis.fft_size,
+            "hopSize": analysis.hop_size,
+            "window": analysis.window,
+            "featureSchemaVersion": analysis.feature_schema_version,
+            "algorithmVersion": analysis.algorithm_version,
+        })).map_err(|e| e.to_string())?;
+        let coverage = serde_json::to_string(&serde_json::json!({
+            "windowStarts": analysis.window_starts,
+            "startSample": analysis.coverage_start_sample,
+            "endSample": analysis.coverage_end_sample,
+            "spectralLowerHz": analysis.spectral_lower_hz,
+            "spectralUpperHz": analysis.spectral_upper_hz,
+        })).map_err(|e| e.to_string())?;
+        let features = serde_json::to_string(analysis).map_err(|e| e.to_string())?;
+        let warnings = serde_json::to_string(&analysis.warnings).map_err(|e| e.to_string())?;
+        self.with_connection(|connection| connection.execute(
+            "INSERT OR REPLACE INTO lab_feature_analyses (analysis_id,capture_id,source_sha256,feature_schema_version,algorithm_version,parameters_json,coverage_json,features_json,warnings_json,created_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![analysis.analysis_id, analysis.capture.capture_id, analysis.source_sha256, analysis.feature_schema_version, analysis.algorithm_version, parameters, coverage, features, warnings, crate::spectrum_lab::now_ms()],
+        ).map(|_| ()).map_err(db_error))
+    }
+
+    pub fn get_lab_feature_analysis(&self, id: &str) -> Result<Option<FeatureAnalysis>, String> {
+        self.with_connection(|connection| connection.query_row(
+            "SELECT features_json FROM lab_feature_analyses WHERE analysis_id = ?1",
+            params![id],
+            |row| row.get::<_, String>(0),
+        ).optional().map_err(db_error)?.map(|json| serde_json::from_str(&json).map_err(|e| format!("stored feature analysis is invalid: {e}"))).transpose())
+    }
+
+    pub fn list_lab_feature_analyses(&self, capture_id: &str) -> Result<Vec<FeatureAnalysis>, String> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare("SELECT features_json FROM lab_feature_analyses WHERE capture_id = ?1 ORDER BY created_at_ms DESC").map_err(db_error)?;
+            let rows = statement.query_map(params![capture_id], |row| row.get::<_, String>(0)).map_err(db_error)?;
+            let mut analyses = Vec::new();
+            for row in rows {
+                let json = row.map_err(db_error)?;
+                analyses.push(serde_json::from_str(&json).map_err(|e| format!("stored feature analysis is invalid: {e}"))?);
+            }
+            Ok(analyses)
+        })
     }
 
     pub fn save_satdump_import(&self, import: &SatDumpImport) -> Result<SatDumpImport, String> {
@@ -3473,6 +3517,12 @@ fn migrate(connection: &Connection) -> Result<(), String> {
     if version < 18 {
         let transaction = connection.unchecked_transaction().map_err(db_error)?;
         transaction.execute_batch("CREATE TABLE IF NOT EXISTS satdump_imports (import_id TEXT PRIMARY KEY, source_path TEXT NOT NULL, source_kind TEXT NOT NULL CHECK(source_kind IN ('user_captured_satdump','external_reference','synthetic_test_fixture')), imported_at_ms INTEGER NOT NULL, total_files INTEGER NOT NULL, supported_files INTEGER NOT NULL, decoded_product_count INTEGER NOT NULL, image_product_count INTEGER NOT NULL, unknowns_json TEXT NOT NULL); CREATE TABLE IF NOT EXISTS satdump_files (file_id TEXT PRIMARY KEY, import_id TEXT NOT NULL REFERENCES satdump_imports(import_id) ON DELETE CASCADE, relative_path TEXT NOT NULL, source_path TEXT NOT NULL, byte_size INTEGER NOT NULL, data_sha256 TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, metadata_json TEXT, product_type TEXT, product_instrument TEXT, decoded_product INTEGER NOT NULL CHECK(decoded_product IN (0,1)), image_product INTEGER NOT NULL CHECK(image_product IN (0,1)), available INTEGER NOT NULL CHECK(available IN (0,1)), error TEXT, UNIQUE(import_id,relative_path)); CREATE INDEX IF NOT EXISTS satdump_imports_recent ON satdump_imports(imported_at_ms DESC); CREATE INDEX IF NOT EXISTS satdump_files_import ON satdump_files(import_id,relative_path); PRAGMA user_version = 18;").map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    if version < 19 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        transaction.execute_batch("CREATE TABLE IF NOT EXISTS lab_feature_analyses (analysis_id TEXT PRIMARY KEY, capture_id TEXT NOT NULL REFERENCES lab_captures(capture_id) ON DELETE CASCADE, source_sha256 TEXT NOT NULL, feature_schema_version TEXT NOT NULL, algorithm_version TEXT NOT NULL, parameters_json TEXT NOT NULL, coverage_json TEXT NOT NULL, features_json TEXT NOT NULL, warnings_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS lab_feature_analyses_capture ON lab_feature_analyses(capture_id, created_at_ms DESC); PRAGMA user_version = 19;").map_err(db_error)?;
+        verify_database_integrity_transaction(&transaction)?;
         transaction.commit().map_err(db_error)?;
     }
     validate_comparison_schema(connection)?;
