@@ -6,6 +6,7 @@ use crate::spectrum_lab::{ImportRequest, LabCapture, import};
 use crate::storage::JournalStore;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -25,13 +26,131 @@ const MAX_CAPTURE_OVERFLOW_BYTES: u64 = 64 * 1024;
 const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 const CAPTURE_DEADLINE_GRACE_SECONDS: u64 = 5;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaptureRequest {
     pub receiver: ReceiverDescriptor,
     pub center_frequency_hz: u64,
     pub duration_seconds: u64,
     pub sample_rate_hz: Option<u64>,
+    #[serde(default)]
+    pub approval_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentCaptureProposal {
+    pub investigation_id: String,
+    pub experiment_id: Option<String>,
+    pub purpose: String,
+    pub center_frequency_hz: u64,
+    pub duration_seconds: u64,
+    pub sample_rate_hz: Option<u64>,
+    pub receiver_serial: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedCapture {
+    pub approval_token: String,
+    pub proposal: AgentCaptureProposal,
+    pub request: CaptureRequest,
+    pub expected_bytes: u64,
+}
+
+pub(crate) fn validate_agent_capture_proposal(
+    manager: &IqCaptureManager,
+    proposal: &AgentCaptureProposal,
+) -> Result<CaptureRequest, CaptureError> {
+    if proposal.investigation_id.trim().is_empty() || proposal.purpose.trim().is_empty() {
+        return Err(CaptureError::InvalidConfiguration {
+            message: "investigation and research purpose are required before approval".into(),
+        });
+    }
+    if manager
+        .storage
+        .get_investigation(&proposal.investigation_id)
+        .map_err(|message| CaptureError::Internal { message })?
+        .is_none()
+    {
+        return Err(CaptureError::InvalidConfiguration {
+            message: format!(
+                "investigation '{}' does not exist; retrieve a real investigationId from research tools",
+                proposal.investigation_id
+            ),
+        });
+    }
+    if let Some(experiment_id) = proposal.experiment_id.as_deref() {
+        let belongs = manager
+            .storage
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM research_experiments WHERE experiment_id=?1 AND investigation_id=?2",
+                        rusqlite::params![experiment_id, proposal.investigation_id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .map_err(|message| CaptureError::Internal { message })?;
+        if belongs != 1 {
+            return Err(CaptureError::InvalidConfiguration {
+                message: format!(
+                    "experiment '{}' does not belong to investigation '{}'",
+                    experiment_id, proposal.investigation_id
+                ),
+            });
+        }
+    }
+    let serial = proposal
+        .receiver_serial
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CaptureError::InvalidConfiguration {
+            message: "receiverSerial is required and must be a uniquely identified connected receiver".into(),
+        })?;
+    let request_without_receiver = CaptureRequest {
+        receiver: ReceiverDescriptor {
+            index: 0,
+            name: None,
+            usb: crate::receiver_discovery::UsbDescriptor {
+                manufacturer: None,
+                product: None,
+                serial: Some(serial.into()),
+                read_error: None,
+            },
+            identity: crate::receiver_discovery::ReceiverIdentity {
+                quality: IdentityQuality::UniqueSerial,
+                selection_field: crate::receiver_discovery::SelectionField::UsbSerial,
+                selection_value: Some(serial.into()),
+                warning: None,
+            },
+        },
+        center_frequency_hz: proposal.center_frequency_hz,
+        duration_seconds: proposal.duration_seconds,
+        sample_rate_hz: proposal.sample_rate_hz,
+        approval_token: None,
+    };
+    validate(&request_without_receiver)?;
+    let scan = discover_receivers(&LibRtlSdrEnumerator::default()).map_err(|error| CaptureError::ReceiverBlocked { message: error.to_string() })?;
+    let matches = scan
+        .receivers
+        .into_iter()
+        .filter(|receiver| receiver.usb.serial.as_deref() == Some(serial))
+        .collect::<Vec<_>>();
+    if matches.len() != 1 {
+        return Err(CaptureError::ReceiverBlocked {
+            message: format!(
+                "receiver '{}' is unavailable or ambiguous; retrieve a current serial with list_receivers and review the plan",
+                serial
+            ),
+        });
+    }
+    let receiver = matches.into_iter().next().expect("one receiver match was checked");
+    let request = CaptureRequest { receiver, ..request_without_receiver };
+    validate(&request)?;
+    Ok(request)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +243,7 @@ pub struct IqCaptureManager {
     session: Arc<Mutex<Option<Session>>>,
     storage: Arc<JournalStore>,
     ownership: ReceiverOwnership,
+    approvals: Arc<Mutex<HashMap<String, CaptureRequest>>>,
 }
 impl IqCaptureManager {
     pub fn with_storage_and_ownership(storage: JournalStore, ownership: ReceiverOwnership) -> Self {
@@ -131,6 +251,7 @@ impl IqCaptureManager {
             session: Arc::new(Mutex::new(None)),
             storage: Arc::new(storage),
             ownership,
+            approvals: Arc::new(Mutex::new(HashMap::new())),
         }
     }
     fn stop(&self) {
@@ -160,6 +281,26 @@ impl IqCaptureManager {
 
 pub fn shutdown(manager: &IqCaptureManager) {
     manager.shutdown();
+}
+
+fn consume_approval(
+    approvals: &Mutex<HashMap<String, CaptureRequest>>,
+    request: &CaptureRequest,
+) -> Result<(), CaptureError> {
+    let Some(token) = request.approval_token.as_deref() else {
+        return Ok(());
+    };
+    let approved = approvals
+        .lock()
+        .map_err(|_| CaptureError::Internal { message: "capture approval state is unavailable".into() })?
+        .remove(token);
+    let Some(approved) = approved else {
+        return Err(CaptureError::InvalidConfiguration { message: "capture approval is missing, expired, or already used".into() });
+    };
+    if approved != request.clone() {
+        return Err(CaptureError::InvalidConfiguration { message: "capture request no longer matches the approved plan".into() });
+    }
+    Ok(())
 }
 
 // The lease is retained in the manager session. This helper keeps the ownership and
@@ -195,6 +336,7 @@ pub async fn start_iq_capture(
     request: CaptureRequest,
     channel: Channel<CaptureEvent>,
 ) -> Result<String, CaptureError> {
+    consume_approval(&state.approvals, &request)?;
     let plan = validate(&request)?;
     let run_id = format!("iq-{}-{}", now_ms(), std::process::id());
     let (stop_rx, cancel) = reserve_session(state.inner(), run_id.clone())?;
@@ -223,6 +365,22 @@ pub async fn start_iq_capture(
         );
     });
     Ok(return_id)
+}
+
+#[tauri::command]
+pub async fn approve_agent_capture(
+    state: tauri::State<'_, IqCaptureManager>,
+    proposal: AgentCaptureProposal,
+) -> Result<ApprovedCapture, CaptureError> {
+    let manager = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let request_without_token = validate_agent_capture_proposal(&manager, &proposal)?;
+        let token = format!("agent-approval-{}-{}", now_ms(), std::process::id());
+        let request = CaptureRequest { approval_token: Some(token.clone()), ..request_without_token };
+        let expected_bytes = expected_bytes(proposal.duration_seconds);
+        manager.approvals.lock().map_err(|_| CaptureError::Internal { message: "capture approval state is unavailable".into() })?.insert(token.clone(), request.clone());
+        Ok(ApprovedCapture { approval_token: token, proposal, request, expected_bytes })
+    }).await.map_err(|error| CaptureError::Internal { message: error.to_string() })?
 }
 
 #[tauri::command]
@@ -816,7 +974,7 @@ mod tests {
     use super::*;
     use crate::receiver_discovery::{ReceiverIdentity, SelectionField, UsbDescriptor};
     use crate::spectrum_lab::{ImportRequest, import};
-    use crate::storage::JournalStore;
+    use crate::storage::{CreateInvestigationRequest, JournalStore};
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1096,12 +1254,79 @@ mod tests {
             center_frequency_hz: NOAA_TUNING_FREQUENCY_HZ,
             duration_seconds: 5,
             sample_rate_hz: Some(IQ_SAMPLE_RATE_HZ),
+            approval_token: None,
         };
         assert!(validate(&request).is_ok());
         request.duration_seconds = 2;
         assert!(validate(&request).is_err());
         request.sample_rate_hz = Some(2_048_000);
         assert!(validate(&request).is_err());
+    }
+
+    #[test]
+    fn agent_proposal_rejects_unknown_investigation_before_receiver_discovery() {
+        let path = temp_path("agent-unknown-investigation");
+        let storage = JournalStore::open_for_test(path.clone()).unwrap();
+        let manager = IqCaptureManager::with_storage_and_ownership(storage, ReceiverOwnership::default());
+        let error = validate_agent_capture_proposal(&manager, &AgentCaptureProposal {
+            investigation_id: "inv-fabricated".into(),
+            experiment_id: None,
+            purpose: "follow up".into(),
+            center_frequency_hz: 97_755_000,
+            duration_seconds: 10,
+            sample_rate_hz: Some(2_048_000),
+            receiver_serial: Some("00000001".into()),
+        }).unwrap_err();
+        assert!(error.to_string().contains("does not exist"));
+        assert!(error.to_string().contains("research tools"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn agent_proposal_rejects_unsupported_rate_before_receiver_discovery() {
+        let path = temp_path("agent-unsupported-rate");
+        let storage = JournalStore::open_for_test(path.clone()).unwrap();
+        let investigation_id = storage.create_investigation(&CreateInvestigationRequest {
+            title: "Test investigation".into(),
+            description: None,
+            frequency_hz: Some(97_755_000),
+            range_start_hz: None,
+            range_end_hz: None,
+            identity_status: "unknown".into(),
+            evidence: Vec::new(),
+        }).unwrap();
+        let manager = IqCaptureManager::with_storage_and_ownership(storage, ReceiverOwnership::default());
+        let error = validate_agent_capture_proposal(&manager, &AgentCaptureProposal {
+            investigation_id,
+            experiment_id: None,
+            purpose: "follow up".into(),
+            center_frequency_hz: 97_755_000,
+            duration_seconds: 10,
+            sample_rate_hz: Some(2_048_000),
+            receiver_serial: Some("00000001".into()),
+        }).unwrap_err();
+        assert!(error.to_string().contains("1.024 MS/s"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn approval_tokens_reject_changes_and_replay() {
+        let request = CaptureRequest {
+            receiver: receiver(0, "00000001"),
+            center_frequency_hz: 97_755_000,
+            duration_seconds: 10,
+            sample_rate_hz: Some(IQ_SAMPLE_RATE_HZ),
+            approval_token: Some("approval-test".into()),
+        };
+        let approvals = Mutex::new(HashMap::from([("approval-test".into(), request.clone())]));
+        let mut altered = request.clone();
+        altered.center_frequency_hz += 1;
+        assert!(consume_approval(&approvals, &altered).is_err());
+        assert!(consume_approval(&approvals, &request).unwrap_err().to_string().contains("already used"));
+
+        let approvals = Mutex::new(HashMap::from([("approval-test".into(), request.clone())]));
+        assert!(consume_approval(&approvals, &request).is_ok());
+        assert!(consume_approval(&approvals, &request).is_err());
     }
     #[test]
     fn bounded_output_accepts_exact_size_and_rejects_overflow() {

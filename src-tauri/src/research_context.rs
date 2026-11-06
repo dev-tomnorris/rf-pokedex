@@ -1,4 +1,5 @@
 use crate::storage::{EvidenceReference, InvestigationDetail, JournalStore};
+use crate::receiver_discovery::{LibRtlSdrEnumerator, discover_receivers};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::State;
@@ -176,6 +177,7 @@ pub fn definitions() -> Vec<ResearchToolDefinition> {
         ResearchToolDefinition { name: "find_evidence".into(), description: "Find bounded authentic Journal, survey, I/Q, or decoder evidence by text or frequency.".into(), input_schema: json!({"type":"object","properties":{"query":{"type":"string"},"frequencyHz":{"type":"number"},"limit":{"type":"integer","minimum":1,"maximum":12}},"additionalProperties":false}), read_only: true },
         ResearchToolDefinition { name: "read_evidence".into(), description: "Validate and read one source-linked evidence reference by type and ID.".into(), input_schema: json!({"type":"object","properties":{"sourceType":{"type":"string"},"sourceId":{"type":"string","minLength":1}},"required":["sourceType","sourceId"],"additionalProperties":false}), read_only: true },
         ResearchToolDefinition { name: "list_collection".into(), description: "List bounded curated Collection specimens and their stable IDs.".into(), input_schema: json!({"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":12}},"additionalProperties":false}), read_only: true },
+        ResearchToolDefinition { name: "list_receivers".into(), description: "Perform a bounded read-only RTL-SDR inventory so a proposed capture can name a current receiver without opening it.".into(), input_schema: json!({"type":"object","properties":{},"additionalProperties":false}), read_only: true },
     ]
 }
 
@@ -226,6 +228,13 @@ pub fn execute(store: &JournalStore, request: ResearchToolRequest) -> Result<Res
             reject_unknown(&request.arguments, &["limit"])?;
             for item in store.list_specimens()?.into_iter().take(limit(request.arguments.get("limit").and_then(Value::as_u64).map(|v| v as usize))) {
                 records.push(json!({"kind":"collection-specimen","specimenId":item.specimen_id,"name":item.name,"identityStatus":item.identity_status,"notes":item.notes.map(|value| trim_text(&value, MAX_RECORD_CHARS)),"classification":item.classification,"investigationId":item.investigation_id,"evidenceCount":item.evidence_count,"authority":"user-curated"}));
+            }
+        }
+        "list_receivers" => {
+            reject_unknown(&request.arguments, &[])?;
+            let scan = discover_receivers(&LibRtlSdrEnumerator::default()).map_err(|error| error.to_string())?;
+            for receiver in scan.receivers.into_iter().take(MAX_RESULTS) {
+                records.push(json!({"kind":"receiver-descriptor","index":receiver.index,"name":receiver.name,"usb":receiver.usb,"identity":receiver.identity,"authority":"read-only-device-inventory"}));
             }
         }
         _ => unreachable!(),

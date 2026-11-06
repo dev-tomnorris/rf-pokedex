@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { CaptureRequest } from "./iqCapture";
 
 const inTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 const defaultConfig: AssistantConfig = { provider: "ollama", ollamaEndpoint: "http://127.0.0.1:11434", ollamaModel: null, openaiModel: "gpt-4.1-mini", openaiKeyConfigured: false, contextMessageLimit: 24, contextCharLimit: 48000 };
@@ -14,12 +15,17 @@ export interface CurrentResearchContext { screen: string; recordType?: string | 
 export interface ResearchSource { citationId: string; sourceType: string; sourceId: string; title: string; available: boolean; authority: string; recordedAtMs?: number | null; frequencyHz?: number | null; summary: string; quality: string; navigationType?: string | null; navigationId?: string | null }
 export interface ResearchContext { version: string; query: string; current: CurrentResearchContext | null; records: unknown[]; sources: ResearchSource[]; warnings: string[]; truncated: boolean }
 export interface ResearchToolDefinition { name: string; description: string; inputSchema: unknown; readOnly: boolean }
+export interface AgentCaptureProposal { investigationId: string; experimentId?: string | null; purpose: string; centerFrequencyHz: number; durationSeconds: 1 | 5 | 10; sampleRateHz?: number | null; receiverSerial?: string | null }
+export interface ApprovedCapture { approvalToken: string; proposal: AgentCaptureProposal; request: CaptureRequest; expectedBytes: number }
 export type AssistantEvent =
   | { event: "started"; data: { generationId: string; messageId: string; conversationId: string; provider: AssistantProvider; model: string } }
   | { event: "chunk"; data: { generationId: string; messageId: string; conversationId: string; text: string } }
   | { event: "finished"; data: { generationId: string; messageId: string; conversationId: string } }
   | { event: "failed"; data: { generationId: string; messageId: string; conversationId: string; message: string } }
-  | { event: "canceled"; data: { generationId: string; messageId: string; conversationId: string } };
+  | { event: "canceled"; data: { generationId: string; messageId: string; conversationId: string } }
+  | { event: "toolStarted"; data: { generationId: string; messageId: string; conversationId: string; tool: string; round: number } }
+  | { event: "toolFinished"; data: { generationId: string; messageId: string; conversationId: string; tool: string; recordCount: number; sourceCount: number } }
+  | { event: "proposal"; data: { generationId: string; messageId: string; conversationId: string; proposal: AgentCaptureProposal } };
 
 export const getAssistantConfig = () => inTauri() ? invoke<AssistantConfig>("get_assistant_config") : Promise.resolve(defaultConfig);
 export const saveAssistantConfig = (request: { provider: AssistantProvider; ollamaEndpoint: string; ollamaModel: string | null; openaiModel: string; openaiApiKey?: string; contextMessageLimit?: number; contextCharLimit?: number }) => inTauri() ? invoke<AssistantConfig>("save_assistant_config", { request }) : Promise.resolve({ ...defaultConfig, provider: request.provider, ollamaEndpoint: request.ollamaEndpoint, ollamaModel: request.ollamaModel, openaiModel: request.openaiModel });
@@ -34,6 +40,7 @@ export const testAssistantConnection = () => inTauri() ? invoke<ConnectionStatus
 export const cancelAssistantGeneration = (generationId?: string | null) => inTauri() ? invoke<void>("cancel_assistant_generation", { generationId: generationId ?? null }) : Promise.resolve();
 export const listAssistantResearchTools = () => inTauri() ? invoke<ResearchToolDefinition[]>("list_assistant_research_tools") : Promise.resolve([]);
 export const getAssistantResearchContext = (request: { query: string; current?: CurrentResearchContext | null; includeCurrent: boolean; resultLimit?: number }) => inTauri() ? invoke<ResearchContext>("get_assistant_research_context", { request }) : Promise.resolve({ version: "research-context-1", query: request.query, current: request.current ?? null, records: [], sources: [], warnings: ["Native research context is unavailable in a browser test."], truncated: false });
+export const approveAgentCapture = (proposal: AgentCaptureProposal) => inTauri() ? invoke<ApprovedCapture>("approve_agent_capture", { proposal }) : Promise.reject(new Error("Capture approval requires the Tauri desktop shell."));
 
 export function sendAssistantMessage(conversationId: string, content: string, onEvent: (event: AssistantEvent) => void, options: { currentContext?: CurrentResearchContext | null; shareResearchContext?: boolean; includeCurrentContext?: boolean } = {}) {
   if (!inTauri()) return Promise.reject(new Error("The assistant requires the Tauri desktop shell."));

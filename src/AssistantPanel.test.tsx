@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   sendAssistantMessage: vi.fn(),
   cancelAssistantGeneration: vi.fn(),
   getAssistantResearchContext: vi.fn(),
+  approveAgentCapture: vi.fn(),
 }));
 
 vi.mock("./assistant", () => mocks);
@@ -304,5 +305,52 @@ describe("global assistant panel", () => {
     await act(async () => { finishGeneration?.(); await flush(); await flush(); });
     expect(container.querySelector(".assistant-message-sources strong")?.textContent).toBe("Sources");
     expect(container.querySelector(".assistant-message-sources")?.textContent).not.toContain("Provisional");
+  });
+
+  it("renders a model proposal as review-only and does not activate hardware while reasoning", async () => {
+    mocks.getAssistantConfig.mockResolvedValue(config);
+    mocks.listAssistantConversations.mockResolvedValue([conversation]);
+    mocks.createAssistantConversation.mockResolvedValue(conversation.conversationId);
+    mocks.getAssistantConversation.mockResolvedValue(detail);
+    mocks.sendAssistantMessage.mockImplementation(async (_id: string, _content: string, onEvent: (event: unknown) => void) => {
+      onEvent({ event: "started", data: { messageId: "assistant-1", generationId: "generation-1", provider: "ollama", model: config.ollamaModel } });
+      onEvent({ event: "proposal", data: { messageId: "assistant-1", generationId: "generation-1", conversationId: conversation.conversationId, proposal: { investigationId: "investigation-97", purpose: "Check whether the measured feature recurs.", centerFrequencyHz: 97700000, durationSeconds: 5, sampleRateHz: 1024000, receiverSerial: "SERIAL-1" } } });
+      onEvent({ event: "finished", data: { messageId: "assistant-1", generationId: "generation-1", conversationId: conversation.conversationId } });
+    });
+    renderPanel(true, { screen: "investigations", recordType: "investigation", recordId: "investigation-97", label: "Activity near 97.7 MHz" });
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start a conversation"))?.click(); await flush(); await flush(); });
+    act(() => setText(container.querySelector<HTMLTextAreaElement>("textarea")!, "Prepare a follow-up capture."));
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent === "Send")?.click(); await flush(); await flush(); });
+    expect(container.textContent).toContain("Check whether the measured feature recurs.");
+    expect(container.textContent).toContain("PROPOSAL, NOT A MEASUREMENT");
+    expect(mocks.approveAgentCapture).not.toHaveBeenCalled();
+  });
+
+  it("replaces proposals between assistant turns and clears them on failure", async () => {
+    mocks.getAssistantConfig.mockResolvedValue(config);
+    mocks.listAssistantConversations.mockResolvedValue([conversation]);
+    mocks.getAssistantConversation.mockResolvedValue(detail);
+    let calls = 0;
+    mocks.sendAssistantMessage.mockImplementation(async (_id: string, _content: string, onEvent: (event: unknown) => void) => {
+      calls += 1;
+      onEvent({ event: "started", data: { messageId: `assistant-${calls}`, generationId: `generation-${calls}`, provider: "ollama", model: config.ollamaModel } });
+      if (calls === 1) {
+        onEvent({ event: "proposal", data: { messageId: "assistant-1", generationId: "generation-1", conversationId: conversation.conversationId, proposal: { investigationId: "old-investigation", purpose: "Old plan", centerFrequencyHz: 97700000, durationSeconds: 30, sampleRateHz: 2048000, receiverSerial: "00000001" } } });
+        onEvent({ event: "finished", data: { messageId: "assistant-1", generationId: "generation-1", conversationId: conversation.conversationId } });
+        return;
+      }
+      throw new Error("provider stopped");
+    });
+    renderPanel(true, { screen: "investigations", recordType: "investigation", recordId: "real-investigation", label: "Measured investigation" });
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start a conversation"))?.click(); await flush(); await flush(); });
+    act(() => setText(container.querySelector<HTMLTextAreaElement>("textarea")!, "Prepare a proposal."));
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent === "Send")?.click(); await flush(); await flush(); });
+    expect(container.textContent).toContain("Old plan");
+    expect(container.textContent).toContain("2,048,000 samples/s");
+    act(() => setText(container.querySelector<HTMLTextAreaElement>("textarea")!, "Correct the proposal."));
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent === "Send")?.click(); await flush(); await flush(); });
+    expect(container.textContent).not.toContain("Old plan");
+    expect(container.textContent).toContain("provider stopped");
+    expect(container.querySelector(".assistant-proposal")).toBeNull();
   });
 });

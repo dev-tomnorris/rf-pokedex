@@ -6,7 +6,7 @@ export const IQ_SAMPLE_RATE_HZ = 1_024_000;
 export const NOAA_TUNING_FREQUENCY_HZ = 162_350_000;
 export const NOAA_CHANNEL_FREQUENCY_HZ = 162_450_000;
 
-export interface CaptureRequest { receiver: ReceiverDescriptor; centerFrequencyHz: number; durationSeconds: 1 | 5 | 10; sampleRateHz?: number }
+export interface CaptureRequest { receiver: ReceiverDescriptor; centerFrequencyHz: number; durationSeconds: 1 | 5 | 10; sampleRateHz?: number; approvalToken?: string }
 export interface CapturePlan { engine: string; profileId: string; profileVersion: number; frequenciesHz: number[]; durationSeconds: number; sampleRateHz: number | null; coverageKind: string; coverageNote: string; provenanceNote: string | null }
 export type CaptureEvent =
   | { event: "stage"; data: { runId: string; stage: string; elapsedMs: number; message: string } }

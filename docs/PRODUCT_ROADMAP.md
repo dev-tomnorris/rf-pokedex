@@ -1,6 +1,6 @@
 # RF Pokédex — Product and Capability Roadmap
 
-**Vision edition:** 2026-10-31 · **Status:** Approved north-star product direction / implementation plan, not a claim that all features exist.
+**Vision edition:** 2026-11-05 · **Status:** Approved north-star product direction / implementation plan, not a claim that all features exist.
 **Initial target:** Local-first compiled Linux desktop (Omarchy/Arch/Hyprland).
 **Stack:** Tauri 2 + Rust + React + TypeScript; SQLite Journal/Collection already implemented.
 **Delivery:** Bounded tasks through OpenCode, independently reviewed and human-gated commits.
@@ -35,7 +35,7 @@ For detailed journeys and currently available functionality, read [USER_GUIDE.md
 | **SatDump** | **Planned core Orbital engine** | Satellite demodulation and imagery/products | Import existing artifacts → CLI offline processing → supervised live CLI → pass planning |
 | **Native DSP / Laboratory** | **Planned core** | Offline I/Q analysis, FFT, waterfall, features and experiments; later select live measurement capabilities | Small tested offline implementation before choosing acquisition/streaming backend |
 | **Python/SciPy/sklearn/PyTorch** | Conditional | Scientific analyses/model training that justify dependencies | Local jobs/restricted worker only when a concrete experiment needs them |
-| **Ollama / DGX Spark** | **Task 007D-C2 implemented pending human acceptance** | Grounded explanations over bounded research records; later field guide and ML training/inference | Rust-owned provider calls, explicit context sharing, source-linked read-only tools, no uncontrolled model/hardware actions |
+| **Ollama / DGX Spark** | **Task 007D-C3 implemented and human-accepted** | Grounded explanations plus one human-approved native I/Q follow-up | Rust-owned provider calls, model-directed bounded reads, single-use approval token, no uncontrolled model/hardware actions |
 
 **SDR++ vs SatDump:** SDR++ is the general-purpose *live radio workbench*; SatDump is a specialist *satellite decoding/processing engine*. RF Pokédex coordinates provenance, research workflows, evidence, curation and learning across those tools. Details and concrete boundaries are in [TECHNOLOGY_AND_INTEGRATIONS.md](TECHNOLOGY_AND_INTEGRATIONS.md).
 
@@ -92,6 +92,7 @@ Milestones are ordered by **first useful field experience and then scientific ca
 | **007D-B3 — Collection learning progression** | Richer specimen detail, research history and separate source-identity/family presentation | Additive Collection projections and human-authored provenance | Future milestone; no automatic classification or confidence |
 | **007D-C1 — Global AI Research Assistant** | **Implemented:** persistent application-wide conversations through configurable Ollama or OpenAI providers | SQLite v15 assistant records, Rust-side streaming/cancellation, bounded history, OS credential store | C1 sends only chat/history; no research context, citations, tools or authority over measurements |
 | **007D-C2 — Evidence context and research tools** | **Implemented pending human acceptance:** bounded grounded answers over investigations, evidence citations and read-only tools | Rust-owned structured context service, validated source IDs and audited read-only registry | Omarchy/Ollama review gate; no autonomous workflows, receiver control, record writes or identity inference |
+| **007D-C3 — Agentic Research Operations** | **Implemented and human-accepted:** model-directed bounded reads, evidence-backed capture proposal, exact-plan human approval and supervised native I/Q outcome | Ollama tool-call loop over C2 registry; Rust proposal validation and single-use approval over existing Task 007B capture | Accepted at 97,755,000 Hz, 1,024,000 samples/s, 10 seconds, serial `00000001`; no hardware action before approval, no retries, autonomous loops, scientific conclusions or identity inference |
 | **008 — SatDump Artifact Import** | Browse authentic satellite products and incomplete pass histories | Real SatDump output examples / versions | Offline import works with verified formats, products remain authentic; no live image claim |
 | **009 — Headless SatDump Offline Processing** | Choose a supported recording/pipeline from RF Pokédex and run SatDump CLI under supervision | Installed SatDump CLI, documented pipelines and inputs | Outputs/logs trace to exact version/command/input; failure/stop/recovery tests |
 | **010 — Live Orbital Expeditions** | Choose pass/downlink/receiver and supervise live SatDump processing; compare passes | Suitable SDR, verified pass predictions and antenna | Receiver ownership and live product provenance; failed attempts reviewable. QFH helps actual 137 MHz capture; not a prerequisite for 008–009 |

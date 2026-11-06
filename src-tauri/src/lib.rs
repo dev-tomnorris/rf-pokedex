@@ -79,6 +79,7 @@ pub fn run() {
             weather_radio::stop_weather_radio,
             weather_radio::get_weather_radio_status,
             iq_capture::start_iq_capture,
+            iq_capture::approve_agent_capture,
             iq_capture::stop_iq_capture,
             discovery::start_discovery_survey,
             discovery::stop_discovery_survey,

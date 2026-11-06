@@ -1,6 +1,6 @@
 # RF Pokédex — User Guide and Intended Experience
 
-**Version:** Product UX baseline, 2026-11-05; NOAA-first roadmap and accepted 007D-A/B1/B2.1/B2.2 research revision, with B2.3 comparison implementation pending human acceptance. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
+**Version:** Product UX baseline, 2026-11-05; NOAA-first roadmap and accepted 007D-A/B1/B2.1/B2.2/B2.3/C3 research revision. This guide describes **both the currently working application** and the **approved future workflow**, clearly labeled.
 
 ## What RF Pokédex is for
 
@@ -36,7 +36,7 @@ B2.1/B2.2/B2.3 store references to eligible authentic Journal, survey, decoder-o
 
 **Not yet available:** FM broadcast audio, SatDump orchestration, ML, autonomous assistant workflows, advanced recommendation prioritization and 007D-B3 Collection learning progression. B2.3 comparison is implemented inside the existing experiment workspace, but still requires human acceptance. The offline Laboratory accepts the documented SigMF/raw-IQ subset and computes measured FFT/waterfall results; NOAA Weather Radio is available as a bounded backend path and has passed the first physical audible-reception acceptance test.
 
-## Global AI research assistant (Tasks 007D-C1/C2)
+## Global AI research assistant (Tasks 007D-C1/C2/C3)
 
 The assistant is available from every main workspace screen as a collapsible, resizable panel. It keeps conversations while navigating, stores messages in the local SQLite Journal, supports new conversation creation and explicit deletion, and streams responses with a Cancel action. The panel labels the current screen/record context and whether the next request uses Ollama or OpenAI.
 
@@ -45,6 +45,22 @@ Open **Settings → AI & Models** to select a provider. For Ollama, enter the se
 C1 sends only the current chat message and a bounded number/size of prior complete chat messages. C2 adds a visible **share bounded records** control. When enabled, Rust retrieves bounded projections from existing SQLite records and shows the source list before transmission. Current-screen context has its own checkbox and can be excluded. Ollama is the intended local/private-network path; cloud research sharing is off by default and must be explicitly enabled per request. Raw I/Q arrays, large artifacts, API keys and unrelated database content are not sent.
 
 The assistant is an untrusted conversational aid, not a measurement authority. C2 provides `find_investigations`, `read_investigation`, `find_evidence`, `read_evidence` and `list_collection` as Rust-owned, bounded, read-only capabilities. Invalid tool names/arguments and invalid citations are rejected. Retrieved records are labeled as instrument-derived, user-authored, deterministic, or unknown. Relative FFT prominence is never presented as calibrated received power or SNR, and frequency proximity never proves a shared transmitter. Models without tool calling receive deterministic context assistance rather than a false claim that a tool ran.
+
+When the selected Ollama model supports tool calls, C3 shows each bounded read
+that actually ran. The assistant can inspect the receiver inventory and prepare
+one focused native I/Q proposal from the evidence. The proposal card labels the
+frequency, verified 1.024 MS/s cu8 sample rate, duration, receiver serial,
+purpose and limitations. **Approve & Start** is disabled until a receiver serial
+is present; Rust validates the proposal before showing the card, then rechecks
+the investigation, receiver and exact supported settings immediately before
+issuing a single-use approval. Invalid values produce a correction message and
+no approval card. Only that approved request enters the existing supervised
+`rtl_sdr` capture path. Rejection, stale approval, receiver changes,
+cancellation and failure cannot be replayed as success. Proposal cards are
+temporary UI state and disappear on app restart; conversations persist, but a
+pending proposal is not recovered. A genuine completed capture is opened in
+Laboratory; no capture record, experiment conclusion or transmitter identity is
+created by the assistant.
 
 ## Example future expeditions
 
