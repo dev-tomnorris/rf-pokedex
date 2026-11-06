@@ -18,6 +18,24 @@ export interface LabCapture {
   integrity: string;
   parameterCorrections: ParameterCorrection[];
 }
+export interface CaptureQuality {
+  datatype: "cu8";
+  complexSampleCount: number;
+  endpointICount: number;
+  endpointQCount: number;
+  saturatedComplexCount: number;
+  saturationFraction: number;
+  iMin: number;
+  iMax: number;
+  qMin: number;
+  qMax: number;
+  iMean: number;
+  qMean: number;
+  dcOffsetMagnitude: number;
+  meanMagnitude: number;
+  rmsMagnitude: number;
+  maxMagnitude: number;
+}
 export interface ParameterCorrection {
   correctedAtMs: number;
   previousSampleRateHz: number;

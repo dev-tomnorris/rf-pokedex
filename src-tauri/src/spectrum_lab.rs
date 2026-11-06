@@ -105,6 +105,27 @@ pub struct AnalysisResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CaptureQuality {
+    pub datatype: String,
+    pub complex_sample_count: usize,
+    pub endpoint_i_count: usize,
+    pub endpoint_q_count: usize,
+    pub saturated_complex_count: usize,
+    pub saturation_fraction: f64,
+    pub i_min: u8,
+    pub i_max: u8,
+    pub q_min: u8,
+    pub q_max: u8,
+    pub i_mean: f64,
+    pub q_mean: f64,
+    pub dc_offset_magnitude: f64,
+    pub mean_magnitude: f64,
+    pub rms_magnitude: f64,
+    pub max_magnitude: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FeatureAnalysisRequest {
     pub capture_id: String,
     pub fft_size: usize,
@@ -707,6 +728,70 @@ fn scan_quality(file: &mut File, capture: &LabCapture, bytes_per_sample: usize) 
     Ok((invalid, saturated))
 }
 
+pub fn quality_report(bytes: &[u8], datatype: &str) -> Result<CaptureQuality, String> {
+    if datatype != "cu8" {
+        return Err("Capture quality currently supports only cu8 recordings.".into());
+    }
+    if bytes.is_empty() || bytes.len() % 2 != 0 {
+        return Err("cu8 quality input must contain complete complex samples.".into());
+    }
+    let complex_sample_count = bytes.len() / 2;
+    let mut endpoint_i_count = 0;
+    let mut endpoint_q_count = 0;
+    let mut saturated_complex_count = 0;
+    let mut i_min = u8::MAX;
+    let mut i_max = u8::MIN;
+    let mut q_min = u8::MAX;
+    let mut q_max = u8::MIN;
+    let mut i_sum = 0.0;
+    let mut q_sum = 0.0;
+    let mut magnitude_sum = 0.0;
+    let mut magnitude_squared_sum = 0.0;
+    let mut max_magnitude: f64 = 0.0;
+    for pair in bytes.chunks_exact(2) {
+        let i = pair[0];
+        let q = pair[1];
+        let centered_i = i as f64 - 127.5;
+        let centered_q = q as f64 - 127.5;
+        let magnitude = centered_i.hypot(centered_q);
+        let i_endpoint = i == 0 || i == u8::MAX;
+        let q_endpoint = q == 0 || q == u8::MAX;
+        endpoint_i_count += usize::from(i_endpoint);
+        endpoint_q_count += usize::from(q_endpoint);
+        saturated_complex_count += usize::from(i_endpoint || q_endpoint);
+        i_min = i_min.min(i);
+        i_max = i_max.max(i);
+        q_min = q_min.min(q);
+        q_max = q_max.max(q);
+        i_sum += centered_i;
+        q_sum += centered_q;
+        magnitude_sum += magnitude;
+        magnitude_squared_sum += magnitude * magnitude;
+        max_magnitude = max_magnitude.max(magnitude);
+    }
+    let count = complex_sample_count as f64;
+    let i_mean = i_sum / count;
+    let q_mean = q_sum / count;
+    Ok(CaptureQuality {
+        datatype: datatype.into(),
+        complex_sample_count,
+        endpoint_i_count,
+        endpoint_q_count,
+        saturated_complex_count,
+        saturation_fraction: saturated_complex_count as f64 / count,
+        i_min,
+        i_max,
+        q_min,
+        q_max,
+        i_mean,
+        q_mean,
+        dc_offset_magnitude: i_mean.hypot(q_mean),
+        mean_magnitude: magnitude_sum / count,
+        rms_magnitude: (magnitude_squared_sum / count).sqrt(),
+        max_magnitude,
+    })
+}
+
 fn fft_power(samples: &[Complex<f32>], window: &str, fft: &dyn rustfft::Fft<f32>) -> (Vec<f32>, f32) {
     let mut buffer = samples.to_vec();
     let size = buffer.len();
@@ -1134,6 +1219,25 @@ mod tests {
         assert!(result.warnings.iter().any(|warning| warning.contains("10%")));
         let _ = std::fs::remove_dir_all(path.with_file_name("lab-captures"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cu8_quality_counts_endpoint_bytes_and_complex_samples() {
+        let report = quality_report(&[0, 255, 255, 128, 128, 0, 128, 128], "cu8").unwrap();
+        assert_eq!(report.complex_sample_count, 4);
+        assert_eq!(report.endpoint_i_count, 2);
+        assert_eq!(report.endpoint_q_count, 2);
+        assert_eq!(report.saturated_complex_count, 3);
+        assert!((report.saturation_fraction - 0.75).abs() < f64::EPSILON);
+        assert_eq!((report.i_min, report.i_max, report.q_min, report.q_max), (0, 255, 0, 255));
+        assert!(report.dc_offset_magnitude < 1.0);
+        assert!(report.rms_magnitude > 0.0);
+    }
+
+    #[test]
+    fn cu8_quality_rejects_truncated_or_unsupported_input() {
+        assert!(quality_report(&[128], "cu8").is_err());
+        assert!(quality_report(&[128, 128], "cf32_le").is_err());
     }
 
     #[test]

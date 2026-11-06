@@ -2,7 +2,7 @@ use crate::receiver_discovery::{
     IdentityQuality, LibRtlSdrEnumerator, ReceiverDescriptor, ReceiverScan, discover_receivers,
 };
 use crate::receiver_ownership::{ReceiverLease, ReceiverOwnership};
-use crate::spectrum_lab::{ImportRequest, LabCapture, import};
+use crate::spectrum_lab::{CaptureQuality, ImportRequest, LabCapture, import, quality_report};
 use crate::storage::JournalStore;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -209,6 +209,7 @@ pub enum CaptureEvent {
         journal_persisted: bool,
         journal_error: Option<String>,
         diagnostic_tail: Vec<String>,
+        quality: Option<CaptureQuality>,
     },
 }
 
@@ -611,11 +612,11 @@ fn run_capture(
         expected,
     );
     let mut capture = None;
+    let mut quality = None;
     let mut error = None;
     if natural_complete {
-        match fs::read(&staging)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| {
+        match fs::read(&staging).map_err(|e| e.to_string()).and_then(|bytes| {
+                quality = Some(quality_report(&bytes, "cu8")?);
                 import(
                     &storage,
                     ImportRequest {
@@ -676,6 +677,7 @@ fn run_capture(
             journal_persisted: persisted,
             journal_error,
             diagnostic_tail,
+            quality,
         },
     );
     manager.clear(&run_id);
@@ -736,6 +738,7 @@ fn finish_failure(
                 Some("Journal finalization failed".into())
             },
             diagnostic_tail: vec![message],
+            quality: None,
         },
     );
 }
@@ -771,6 +774,7 @@ fn finish_stopped(
                 Some("Journal finalization failed".into())
             },
             diagnostic_tail: vec![message],
+            quality: None,
         },
     );
 }
@@ -1115,6 +1119,7 @@ mod tests {
                 journal_persisted: true,
                 journal_error: None,
                 diagnostic_tail: vec!["short output".into()],
+                quality: None,
             },
         ];
         let expected_fields = [
@@ -1132,6 +1137,7 @@ mod tests {
                 "journalPersisted",
                 "journalError",
                 "diagnosticTail",
+                "quality",
             ]
             .as_slice(),
         ];
