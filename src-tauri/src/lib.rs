@@ -6,6 +6,7 @@ mod receiver_discovery;
 mod receiver_ownership;
 mod research_context;
 mod spectrum_lab;
+mod satdump;
 mod storage;
 mod weather_radio;
 
@@ -127,7 +128,9 @@ pub fn run() {
             spectrum_lab::open_synthetic_lab_demo,
             spectrum_lab::analyze_lab_capture,
             spectrum_lab::save_lab_capture_notes,
-            spectrum_lab::correct_lab_capture_parameters
+            spectrum_lab::correct_lab_capture_parameters,
+            satdump::import_satdump_directory,
+            satdump::list_satdump_imports
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

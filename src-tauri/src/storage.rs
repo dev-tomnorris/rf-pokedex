@@ -4,6 +4,7 @@ use crate::live_rtl433::{
 };
 use crate::receiver_discovery::ReceiverDescriptor;
 use crate::spectrum_lab::LabCapture;
+use crate::satdump::SatDumpFile;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
 
-pub(crate) const SCHEMA_VERSION: i32 = 17;
+pub(crate) const SCHEMA_VERSION: i32 = 18;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS: usize = 32;
@@ -90,6 +91,21 @@ pub struct JournalSessionDetail {
     pub observations: Vec<JournalObservation>,
     pub survey_windows: Vec<SurveyWindow>,
     pub survey_candidates: Vec<SurveyCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SatDumpImport {
+    pub import_id: String,
+    pub source_path: String,
+    pub source_kind: String,
+    pub imported_at_ms: i64,
+    pub total_files: usize,
+    pub supported_files: usize,
+    pub decoded_product_count: usize,
+    pub image_product_count: usize,
+    pub unknowns: Vec<String>,
+    pub files: Vec<SatDumpFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -801,6 +817,38 @@ impl JournalStore {
         let corrections =
             serde_json::to_string(&capture.parameter_corrections).map_err(|e| e.to_string())?;
         self.with_connection(|connection| connection.execute("UPDATE lab_captures SET sample_rate_hz = ?2, center_frequency_hz = ?3, duration_seconds = ?4, parameter_corrections = ?5 WHERE capture_id = ?1", params![capture.capture_id, capture.sample_rate_hz, capture.center_frequency_hz, capture.duration_seconds, corrections]).map(|_| ()).map_err(db_error))
+    }
+
+    pub fn save_satdump_import(&self, import: &SatDumpImport) -> Result<SatDumpImport, String> {
+        let unknowns_json = serde_json::to_string(&import.unknowns).map_err(|e| e.to_string())?;
+        self.with_connection(|connection| {
+            connection.execute(
+                "INSERT OR IGNORE INTO satdump_imports (import_id,source_path,source_kind,imported_at_ms,total_files,supported_files,decoded_product_count,image_product_count,unknowns_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![import.import_id, import.source_path, import.source_kind, import.imported_at_ms, import.total_files as i64, import.supported_files as i64, import.decoded_product_count as i64, import.image_product_count as i64, unknowns_json],
+            ).map_err(db_error)?;
+            for file in &import.files {
+                connection.execute(
+                    "INSERT OR IGNORE INTO satdump_files (file_id,import_id,relative_path,source_path,byte_size,data_sha256,kind,status,metadata_json,product_type,product_instrument,decoded_product,image_product,available,error) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                    params![file.file_id, import.import_id, file.relative_path, file.source_path, file.byte_size as i64, file.data_sha256, file.kind, file.status, file.metadata_json, file.product_type, file.product_instrument, file.decoded_product as i64, file.image_product as i64, file.available as i64, file.error],
+                ).map_err(db_error)?;
+            }
+            self.get_satdump_import_connection(connection, &import.import_id)?.ok_or_else(|| "SatDump import was not available after persistence.".to_string())
+        })
+    }
+
+    fn get_satdump_import_connection(&self, connection: &Connection, id: &str) -> Result<Option<SatDumpImport>, String> {
+        let Some(import) = connection.query_row("SELECT import_id,source_path,source_kind,imported_at_ms,total_files,supported_files,decoded_product_count,image_product_count,unknowns_json FROM satdump_imports WHERE import_id=?1", params![id], |row| Ok(SatDumpImport { import_id: row.get(0)?, source_path: row.get(1)?, source_kind: row.get(2)?, imported_at_ms: row.get(3)?, total_files: row.get::<_, i64>(4)? as usize, supported_files: row.get::<_, i64>(5)? as usize, decoded_product_count: row.get::<_, i64>(6)? as usize, image_product_count: row.get::<_, i64>(7)? as usize, unknowns: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(), files: Vec::new() })).optional().map_err(db_error)? else { return Ok(None); };
+        let mut statement = connection.prepare("SELECT file_id,relative_path,source_path,byte_size,data_sha256,kind,status,metadata_json,product_type,product_instrument,decoded_product,image_product,available,error FROM satdump_files WHERE import_id=?1 ORDER BY relative_path").map_err(db_error)?;
+        let mut files = statement.query_map(params![id], |row| Ok(SatDumpFile { file_id: row.get(0)?, relative_path: row.get(1)?, source_path: row.get(2)?, byte_size: row.get::<_, i64>(3)? as usize, data_sha256: row.get(4)?, kind: row.get(5)?, status: row.get(6)?, metadata_json: row.get(7)?, product_type: row.get(8)?, product_instrument: row.get(9)?, decoded_product: row.get::<_, i64>(10)? != 0, image_product: row.get::<_, i64>(11)? != 0, available: row.get::<_, i64>(12)? != 0, error: row.get(13)? })).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?;
+        for file in &mut files {
+            file.available = std::path::Path::new(&file.source_path).is_file();
+            if !file.available && file.error.is_none() { file.error = Some("Original source file is missing or moved.".into()); }
+        }
+        Ok(Some(SatDumpImport { files, ..import }))
+    }
+
+    pub fn list_satdump_imports(&self) -> Result<Vec<SatDumpImport>, String> {
+        self.with_connection(|connection| { let ids = connection.prepare("SELECT import_id FROM satdump_imports ORDER BY imported_at_ms DESC").map_err(db_error)?.query_map([], |row| row.get::<_, String>(0)).map_err(db_error)?.map(|row| row.map_err(db_error)).collect::<Result<Vec<_>, _>>()?; ids.into_iter().map(|id| self.get_satdump_import_connection(connection, &id)?.ok_or_else(|| "SatDump import disappeared while listing.".into())).collect() })
     }
 
     pub fn list_discoveries(&self) -> Result<Vec<Discovery>, String> {
@@ -3420,6 +3468,11 @@ fn migrate(connection: &Connection) -> Result<(), String> {
         transaction
             .execute_batch("PRAGMA user_version = 17;")
             .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+    }
+    if version < 18 {
+        let transaction = connection.unchecked_transaction().map_err(db_error)?;
+        transaction.execute_batch("CREATE TABLE IF NOT EXISTS satdump_imports (import_id TEXT PRIMARY KEY, source_path TEXT NOT NULL, source_kind TEXT NOT NULL CHECK(source_kind IN ('user_captured_satdump','external_reference','synthetic_test_fixture')), imported_at_ms INTEGER NOT NULL, total_files INTEGER NOT NULL, supported_files INTEGER NOT NULL, decoded_product_count INTEGER NOT NULL, image_product_count INTEGER NOT NULL, unknowns_json TEXT NOT NULL); CREATE TABLE IF NOT EXISTS satdump_files (file_id TEXT PRIMARY KEY, import_id TEXT NOT NULL REFERENCES satdump_imports(import_id) ON DELETE CASCADE, relative_path TEXT NOT NULL, source_path TEXT NOT NULL, byte_size INTEGER NOT NULL, data_sha256 TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, metadata_json TEXT, product_type TEXT, product_instrument TEXT, decoded_product INTEGER NOT NULL CHECK(decoded_product IN (0,1)), image_product INTEGER NOT NULL CHECK(image_product IN (0,1)), available INTEGER NOT NULL CHECK(available IN (0,1)), error TEXT, UNIQUE(import_id,relative_path)); CREATE INDEX IF NOT EXISTS satdump_imports_recent ON satdump_imports(imported_at_ms DESC); CREATE INDEX IF NOT EXISTS satdump_files_import ON satdump_files(import_id,relative_path); PRAGMA user_version = 18;").map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
     }
     validate_comparison_schema(connection)?;

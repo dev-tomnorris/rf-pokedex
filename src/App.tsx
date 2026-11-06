@@ -26,7 +26,7 @@ import {
 import { createDiscovery, getDiscovery, getJournalSession, listDiscoveries, listJournalSessions, type Discovery, type DiscoveryDetail, type EvidenceLabel, type JournalObservation, type JournalSession, type JournalSessionDetail } from "./journal";
 import { getWeatherRadioStatus, recoveredWeatherLiveState, startWeatherRadio, stopWeatherRadio, WEATHER_CHANNELS_HZ, weatherChannelLabel, type WeatherEvent, type WeatherRadioPlan } from "./weatherRadio";
 import type { NormalizedObservation, ParseResult } from "./types";
-import { analyzeLabCapture, correctLabCaptureParameters, importLabFiles as importLabPaths, listLabCaptures, openSyntheticLabDemo, saveLabCaptureNotes, type LabAnalysis, type LabCapture } from "./spectrumLab";
+import { analyzeLabCapture, correctLabCaptureParameters, importLabFiles as importLabPaths, importSatDumpDirectory, listLabCaptures, listSatDumpImports, openSyntheticLabDemo, saveLabCaptureNotes, type LabAnalysis, type LabCapture, type SatDumpImport } from "./spectrumLab";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { IQ_SAMPLE_RATE_HZ, NOAA_TUNING_FREQUENCY_HZ, startIqCapture, stopIqCapture, type CaptureEvent, type CaptureState } from "./iqCapture";
 import { proposeCaptureCenter, startDiscoverySurvey, stopDiscoverySurvey, type SurveyCandidate, type SurveyEvent, type SurveyWindow } from "./discovery";
@@ -191,6 +191,7 @@ function App() {
   const [labAnalysis, setLabAnalysis] = useState<LabAnalysis | null>(null);
   const [labError, setLabError] = useState<string | null>(null);
   const [labLoading, setLabLoading] = useState(false);
+  const [satDumpImports, setSatDumpImports] = useState<SatDumpImport[]>([]);
   const labRequestId = useRef(0);
   const [discoveries, setDiscoveries] = useState<Discovery[]>([]);
   const [discoveriesLoaded, setDiscoveriesLoaded] = useState(false);
@@ -287,7 +288,7 @@ function App() {
 
   useEffect(() => {
     if (view !== "laboratory") return;
-    void listLabCaptures().then(setLabCaptures).catch((error) => setLabError(`Laboratory catalog error: ${laboratoryErrorMessage(error)}`));
+    void Promise.all([listLabCaptures(), listSatDumpImports()]).then(([captures, imports]) => { setLabCaptures(captures ?? []); setSatDumpImports(imports ?? []); }).catch((error) => setLabError(`Laboratory catalog error: ${laboratoryErrorMessage(error)}`));
   }, [view]);
 
   const openLabDemo = async () => {
@@ -706,7 +707,7 @@ function App() {
              />
           </>
          )}
-         {view === "laboratory" && <Laboratory captures={labCaptures} analysis={labAnalysis} loading={labLoading} error={labError} returnContext={researchReturnContext} onReturn={returnToResearch} onDemo={() => void openLabDemo()} onImport={importLabFiles} onAnalyze={(capture, fft, window, start, hop) => void analyzeLab(capture, fft, window, start, hop)} onSave={async (capture, title, notes) => { const saved = await saveLabCaptureNotes(capture.captureId, title, notes); setLabAnalysis((current) => current ? { ...current, capture: saved } : current); setLabCaptures((current) => current.map((item) => item.captureId === saved.captureId ? saved : item)); }} onCorrect={async (capture, rate, center, reason) => { const corrected = await correctLabCaptureParameters(capture.captureId, rate, center, reason); setLabCaptures((current) => current.map((item) => item.captureId === corrected.captureId ? corrected : item)); return corrected; }} />}
+          {view === "laboratory" && <Laboratory captures={labCaptures} analysis={labAnalysis} loading={labLoading} error={labError} satDumpImports={satDumpImports} onSatDumpImport={async (path, sourceKind) => { setLabError(null); try { const imported = await importSatDumpDirectory(path, sourceKind); setSatDumpImports((current) => [imported, ...current.filter((item) => item.importId !== imported.importId)]); } catch (error) { setLabError(laboratoryErrorMessage(error)); } }} returnContext={researchReturnContext} onReturn={returnToResearch} onDemo={() => void openLabDemo()} onImport={importLabFiles} onAnalyze={(capture, fft, window, start, hop) => void analyzeLab(capture, fft, window, start, hop)} onSave={async (capture, title, notes) => { const saved = await saveLabCaptureNotes(capture.captureId, title, notes); setLabAnalysis((current) => current ? { ...current, capture: saved } : current); setLabCaptures((current) => current.map((item) => item.captureId === saved.captureId ? saved : item)); }} onCorrect={async (capture, rate, center, reason) => { const corrected = await correctLabCaptureParameters(capture.captureId, rate, center, reason); setLabCaptures((current) => current.map((item) => item.captureId === corrected.captureId ? corrected : item)); return corrected; }} />}
          {view === "collection" && (
           <Collection
             discoveries={discoveries}
@@ -786,9 +787,10 @@ function NavItem({
 }
 
 function Laboratory({
-  captures, analysis, loading, error, returnContext, onReturn, onDemo, onImport, onAnalyze, onSave, onCorrect,
+  captures, analysis, loading, error, satDumpImports, onSatDumpImport, returnContext, onReturn, onDemo, onImport, onAnalyze, onSave, onCorrect,
 }: {
   captures: LabCapture[]; analysis: LabAnalysis | null; loading: boolean; error: string | null; onDemo: () => void;
+  satDumpImports: SatDumpImport[]; onSatDumpImport: (path: string, sourceKind: SatDumpImport["sourceKind"]) => Promise<void>;
   returnContext: ResearchReturnContext | null; onReturn: () => void;
   onImport: (metadataPath?: string, dataPath?: string, rawFormat?: string, rawRate?: number, center?: number) => void;
   onAnalyze: (capture: LabCapture, fft: number, window: string, start: number, hop?: number) => void;
@@ -807,6 +809,7 @@ function Laboratory({
   const [correctionReason, setCorrectionReason] = useState("");
   const [correctionRate, setCorrectionRate] = useState("");
   const [correctionCenter, setCorrectionCenter] = useState("");
+  const [satDumpSourceKind, setSatDumpSourceKind] = useState<SatDumpImport["sourceKind"]>("user_captured_satdump");
   useEffect(() => { setNotes(analysis?.capture.notes ?? ""); setTitle(analysis?.capture.title ?? ""); setCorrectionRate(analysis ? String(analysis.capture.sampleRateHz) : ""); setCorrectionCenter(analysis?.capture.centerFrequencyHz === null || !analysis ? "" : String(analysis.capture.centerFrequencyHz)); }, [analysis?.capture.captureId]);
   const capture = analysis?.capture ?? captures[0] ?? null;
   const sourceLabel = analysis?.capture.sourceKind === "generated_synthetic_fixture" ? "SYNTHETIC DEMO" : analysis?.capture.sourceName.startsWith("rtl_sdr live capture ") ? "LIVE RTL-SDR CAPTURE" : "IMPORTED REAL / USER-DECLARED";
@@ -820,13 +823,16 @@ function Laboratory({
     const data = await openFileDialog({ multiple: false, directory: false, filters: [{ name: "Raw IQ recordings", extensions: ["iq", "bin", "raw", "dat", "cu8", "cf32", "cf32_le"] }] });
     if (typeof data === "string") onImport(undefined, data, rawFormat, Number(rawRate), center ? Number(center) : undefined);
   };
+  const chooseSatDump = async () => { const directory = await openFileDialog({ multiple: false, directory: true }); if (typeof directory === "string") await onSatDumpImport(directory, satDumpSourceKind); };
   return <div className="page laboratory-page">
      <div className="page-heading"><div><p className="eyebrow">OFFLINE DSP / TASK 007</p><h1>Laboratory.</h1><p className="lede">Inspect actual complex samples with repeatable transforms. This workspace never acquires live RF.</p></div><div>{returnContext && <button className="secondary-button" onClick={onReturn}>Return to experiment</button>}<div className="heading-mark" aria-hidden="true"><span>MEASURE / REPLAY</span><b>⌬</b></div></div></div>
     <div className="notice lab-notice"><div className="notice-icon">i</div><div><strong>Measured data stays separate from interpretation.</strong><p>I/Q is a pair of sampled components. The FFT turns a selected time window into frequency bins; the waterfall repeats that calculation over actual sample times. Levels are relative dB, not calibrated dBm or SNR.</p></div></div>
-    <section className="lab-import-grid" aria-label="Laboratory import controls">
+     <section className="lab-import-grid" aria-label="Laboratory import controls">
       <article className="lab-card"><p className="eyebrow">OPEN EVIDENCE</p><h2>Import a recording</h2><p>Choose <strong>SigMF</strong> when you have a <code>.sigmf-meta</code> JSON file and its matching <code>.sigmf-data</code> file. The metadata supplies the datatype, sample rate and optional center frequency; the paired-data picker does not accept standalone <code>.iq</code> files.</p><p>Choose <strong>raw IQ</strong> for a standalone recording such as <code>noaa_test.iq</code>. Raw bytes are never interpreted from the extension: select the true format and enter the true sample rate and optional center frequency first.</p><div className="lab-actions"><button className="primary-button" onClick={() => void chooseSigmf()} disabled={loading}>Choose SigMF metadata <span>→</span></button><button className="secondary-button" onClick={() => void chooseRaw()} disabled={loading}>Choose raw IQ (.iq supported)</button></div><p className="raw-example"><strong>Expected raw example:</strong> <code>cu8</code> · <code>1,024,000 Hz</code> · center <code>162,350,000 Hz</code> when that is the known tuned center.</p><div className="raw-import-fields"><label>Raw format<select value={rawFormat} onChange={(event) => setRawFormat(event.target.value)}><option value="cu8">cu8 · unsigned 8-bit IQ</option><option value="cf32_le">cf32_le · float32 IQ</option></select></label><label>Rate (Hz)<input type="number" min="1" value={rawRate} onChange={(event) => setRawRate(event.target.value)} /></label><label>Center (Hz, optional)<input type="number" value={center} onChange={(event) => setCenter(event.target.value)} placeholder="unknown" /></label></div></article>
-      <article className="lab-card demo-card"><p className="eyebrow">LEARNING FIXTURE</p><h2>Deterministic two-tone burst</h2><p>Generated by Rust from known samples. It is useful for learning and tests, never a field recording or Collection evidence.</p><button className="secondary-button" onClick={onDemo} disabled={loading}>{loading ? "Computing…" : "Open labeled demo"} <span>⌬</span></button><span className="source-badge"><span className="source-dot" /> SYNTHETIC DEMO</span></article>
-    </section>
+       <article className="lab-card demo-card"><p className="eyebrow">SATDUMP EVIDENCE / TASK 008</p><h2>Import an output directory</h2><p>Reads known metadata and records file provenance without starting SatDump or changing the selected files. Empty frames and metadata-only attempts remain unsuccessful or unknown.</p><label>Evidence source<select value={satDumpSourceKind} onChange={(event) => setSatDumpSourceKind(event.target.value as SatDumpImport["sourceKind"])}><option value="user_captured_satdump">User-captured SatDump output</option><option value="external_reference">External reference output</option><option value="synthetic_test_fixture">Synthetic test fixture</option></select></label><button className="secondary-button" onClick={() => void chooseSatDump()} disabled={loading}>Choose SatDump directory <span>→</span></button><span className="source-badge"><span className="source-dot" /> NO PROCESS EXECUTION</span></article>
+       <article className="lab-card demo-card"><p className="eyebrow">LEARNING FIXTURE</p><h2>Deterministic two-tone burst</h2><p>Generated by Rust from known samples. It is useful for learning and tests, never a field recording or Collection evidence.</p><button className="secondary-button" onClick={onDemo} disabled={loading}>{loading ? "Computing…" : "Open labeled demo"} <span>⌬</span></button><span className="source-badge"><span className="source-dot" /> SYNTHETIC DEMO</span></article>
+      </section>
+      {satDumpImports.length > 0 && <section className="lab-card saved-captures" aria-labelledby="satdump-imports-title"><div className="section-heading"><div><p className="eyebrow">PERSISTENT SATELLITE EVIDENCE</p><h2 id="satdump-imports-title">SatDump imports <span className="heading-count">{satDumpImports.length}</span></h2></div><span className="muted-text">original paths and file hashes retained</span></div><div className="saved-capture-list">{satDumpImports.map((item) => <article className="saved-capture satdump-import" key={item.importId}><span className="saved-capture-kind real-kind">{item.sourceKind.replaceAll("_", " ")}</span><strong>{item.sourcePath}</strong><span>{item.totalFiles} files · {item.supportedFiles} recognized · {item.decodedProductCount} decoded product metadata · {item.imageProductCount} image product metadata</span><span>{item.unknowns.length ? item.unknowns.join(" ") : "No additional unknowns recorded."}</span>{item.files.map((file) => <small key={file.fileId}>{file.relativePath} · {file.status}{file.error ? ` · ${file.error}` : ""}</small>)}</article>)}</div></section>}
     {error && <div className="live-error" role="alert"><strong>Laboratory operation failed.</strong><span>{error}</span></div>}
      <section className="lab-card saved-captures" aria-labelledby="saved-captures-title"><div className="section-heading"><div><p className="eyebrow">PERSISTENT CATALOG</p><h2 id="saved-captures-title">Saved recordings <span className="heading-count">{captures.length}</span></h2></div><span className="muted-text">references survive restart</span></div>{captures.length ? <div className="saved-capture-list">{captures.map((item) => <button className={`saved-capture ${analysis?.capture.captureId === item.captureId ? "selected" : ""}`} key={item.captureId} onClick={() => { setStart(0); onAnalyze(item, 1024, "hann", 0); }}><span className={`saved-capture-kind ${item.sourceKind === "generated_synthetic_fixture" ? "synthetic-kind" : "real-kind"}`}>{item.sourceKind === "generated_synthetic_fixture" ? "SYNTHETIC DEMO" : item.sourceName.startsWith("rtl_sdr live capture ") ? "LIVE RTL-SDR CAPTURE" : "IMPORTED REAL / USER-DECLARED"}</span><strong>{item.title}</strong><span>{new Date(item.importedAtMs).toLocaleString()} · {item.datatype} · {item.sampleRateHz.toLocaleString()} Hz · {item.centerFrequencyHz === null ? "center unknown" : `${item.centerFrequencyHz.toLocaleString()} Hz`}</span><span>integrity: {item.integrity} · {item.dataBytes.toLocaleString()} bytes</span></button>)}</div> : <p className="saved-capture-empty">No saved recordings yet. Imported bytes and the synthetic demo appear here only after successful catalog insertion.</p>}</section>
     {!analysis ? <div className="lab-empty"><div className="empty-glyph">⌬</div><h2>Import an I/Q recording</h2><p>Choose documented sample bytes or open the clearly labeled synthetic demonstration. No blank chart represents missing evidence.</p></div> : <>
