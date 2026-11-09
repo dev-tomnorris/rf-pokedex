@@ -1,0 +1,885 @@
+{
+  "experiment": "task015-first-offline-rf-feature-experiment",
+  "statistical_unit": "unique_source_digest_capture",
+  "synthetic_excluded": true,
+  "authentic_recording_count": 14,
+  "deduplicated_source_count": 14,
+  "manifest": [
+    {
+      "capture_id": "iq-37c7034428d58439",
+      "source_digest": "e550e430f8cfc74de527964d5d66ea66897ca020d00ea2e867d073156f425701",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-37c7034428d58439.iq",
+      "session_id": null,
+      "acquisition_group": null,
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 162350000.0,
+        "duration_seconds": 1.0,
+        "receiver": null,
+        "gain": null,
+        "gain_status": "unknown",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 1024000,
+        "endpoint_i_count": 0,
+        "endpoint_q_count": 1,
+        "saturated_complex_count": 1,
+        "saturation_fraction": 9.765625e-07,
+        "i_min": 12,
+        "i_max": 244,
+        "q_min": 0,
+        "q_max": 254,
+        "i_mean": -0.087625,
+        "q_mean": -0.163521484375,
+        "dc_offset_magnitude": 0.1855193156444993,
+        "mean_magnitude": 17.706491158524727,
+        "rms_magnitude": 22.635375254027156,
+        "max_magnitude": 148.35262046893544
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-93beb30f7eb2fb27",
+      "source_digest": "3afef1015c367d6af00088a2520e73074010c763b76224048c72707c546f635a",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-93beb30f7eb2fb27.iq",
+      "session_id": "iq-1793642391894-284435",
+      "acquisition_group": "iq-1793642391894-284435",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 162350000.0,
+        "duration_seconds": 10.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 10240000,
+        "endpoint_i_count": 23666,
+        "endpoint_q_count": 25774,
+        "saturated_complex_count": 49223,
+        "saturation_fraction": 0.00480693359375,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": 0.3722052734375,
+        "q_mean": -0.20947451171875,
+        "dc_offset_magnitude": 0.4271022554781148,
+        "mean_magnitude": 52.28252895351138,
+        "rms_magnitude": 60.27414331650896,
+        "max_magnitude": 180.31222920256963
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-5690694c2c4a826c",
+      "source_digest": "3824a8ef6665d09ed54032b3900240cb69e8592d424c4ba5cce1a513c6505ccd",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-5690694c2c4a826c.iq",
+      "session_id": "iq-1793642914531-289338",
+      "acquisition_group": "iq-1793642914531-289338",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 162350000.0,
+        "duration_seconds": 10.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 10240000,
+        "endpoint_i_count": 13609,
+        "endpoint_q_count": 15150,
+        "saturated_complex_count": 28612,
+        "saturation_fraction": 0.002794140625,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": 0.334553125,
+        "q_mean": -0.2014060546875,
+        "dc_offset_magnitude": 0.3904999261357803,
+        "mean_magnitude": 49.78529584733642,
+        "rms_magnitude": 57.415876326124945,
+        "max_magnitude": 180.31222920256963
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-d6f4d51927b3226e",
+      "source_digest": "d6e223cc1ade4c659a6a469b2df08337ddd7ceb563a5fe4f397d64333cd5a650",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-d6f4d51927b3226e.iq",
+      "session_id": "iq-1793644158917-305658",
+      "acquisition_group": "iq-1793644158917-305658",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 162350000.0,
+        "duration_seconds": 10.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 10240000,
+        "endpoint_i_count": 263,
+        "endpoint_q_count": 308,
+        "saturated_complex_count": 571,
+        "saturation_fraction": 5.576171875e-05,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": 0.03832255859375,
+        "q_mean": -0.20677919921875,
+        "dc_offset_magnitude": 0.21030039402416462,
+        "mean_magnitude": 33.97674163380679,
+        "rms_magnitude": 38.96258684472596,
+        "max_magnitude": 178.90360532979764
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-ed0183b6ddf98a82",
+      "source_digest": "55af8e813c8b0632575dfbdd4dee993fe98c9d636785665f507b87172d6c2f41",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-ed0183b6ddf98a82.iq",
+      "session_id": "iq-1793645130366-317220",
+      "acquisition_group": "iq-1793645130366-317220",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 162350000.0,
+        "duration_seconds": 1.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 1024000,
+        "endpoint_i_count": 168,
+        "endpoint_q_count": 200,
+        "saturated_complex_count": 365,
+        "saturation_fraction": 0.0003564453125,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": -0.06301171875,
+        "q_mean": -0.1893779296875,
+        "dc_offset_magnitude": 0.19958576340148312,
+        "mean_magnitude": 19.28633961385898,
+        "rms_magnitude": 28.10402005691312,
+        "max_magnitude": 180.31222920256963
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-14049a2c8d6d8537",
+      "source_digest": "a294927432f4dbc4e008f6ed3d184266cb8569a3590aa5ea6160e88af18de335",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-14049a2c8d6d8537.iq",
+      "session_id": "iq-1793645145220-317220",
+      "acquisition_group": "iq-1793645145220-317220",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 162350000.0,
+        "duration_seconds": 5.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 5120000,
+        "endpoint_i_count": 3,
+        "endpoint_q_count": 5,
+        "saturated_complex_count": 8,
+        "saturation_fraction": 1.5625e-06,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": -0.01535703125,
+        "q_mean": -0.1892494140625,
+        "dc_offset_magnitude": 0.18987148056465208,
+        "mean_magnitude": 24.393340233377767,
+        "rms_magnitude": 28.52856882254173,
+        "max_magnitude": 137.5081815747703
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-fb0cfff6e7b6a5c7",
+      "source_digest": "b135cef1a7c6a3b9519df90e241edde1770d73164a71cf765c50fd433fda9a5c",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-fb0cfff6e7b6a5c7.iq",
+      "session_id": "iq-1793646703711-330912",
+      "acquisition_group": "iq-1793646703711-330912",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 162350000.0,
+        "duration_seconds": 1.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 1024000,
+        "endpoint_i_count": 994,
+        "endpoint_q_count": 1242,
+        "saturated_complex_count": 2221,
+        "saturation_fraction": 0.0021689453125,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": -0.0255703125,
+        "q_mean": -0.213357421875,
+        "dc_offset_magnitude": 0.21488422545755748,
+        "mean_magnitude": 24.27129463807658,
+        "rms_magnitude": 34.8544119618037,
+        "max_magnitude": 180.31222920256963
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-4f9d3d01418e02db",
+      "source_digest": "a93c822be3762ecb213e4ab2d17312cfaf8b3e608599e54642bf1e6cf1ec27e6",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-4f9d3d01418e02db.iq",
+      "session_id": "iq-1793764806266-960265",
+      "acquisition_group": "iq-1793764806266-960265",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 97600000.0,
+        "duration_seconds": 5.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 5120000,
+        "endpoint_i_count": 3674405,
+        "endpoint_q_count": 3694918,
+        "saturated_complex_count": 4575834,
+        "saturation_fraction": 0.893717578125,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": -0.9221474609375,
+        "q_mean": -0.2068837890625,
+        "dc_offset_magnitude": 0.9450697550394548,
+        "mean_magnitude": 156.90444411180223,
+        "rms_magnitude": 161.0532683726587,
+        "max_magnitude": 180.31222920256963
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-dcd4e7f6003716f4",
+      "source_digest": "13984b4742d3766f1608c27641e117fd588675806d06a2dd128eb7322d658cb9",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-dcd4e7f6003716f4.iq",
+      "session_id": "iq-1793767951075-985987",
+      "acquisition_group": "iq-1793767951075-985987",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 96718000.0,
+        "duration_seconds": 5.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 5120000,
+        "endpoint_i_count": 2,
+        "endpoint_q_count": 2,
+        "saturated_complex_count": 4,
+        "saturation_fraction": 7.8125e-07,
+        "i_min": 0,
+        "i_max": 253,
+        "q_min": 0,
+        "q_max": 253,
+        "i_mean": 0.6349458984375,
+        "q_mean": 0.0969462890625,
+        "dc_offset_magnitude": 0.642304349125548,
+        "mean_magnitude": 20.789427735495668,
+        "rms_magnitude": 23.662777781650025,
+        "max_magnitude": 155.77708432243813
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-aa0ab12c926a5ee2",
+      "source_digest": "173f8e7baf3674058ba91481b6caa4d548cbf685ca948d8a789bee34c49a9a01",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-aa0ab12c926a5ee2.iq",
+      "session_id": "iq-1793804830609-1249951",
+      "acquisition_group": "iq-1793804830609-1249951",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 97555200.0,
+        "duration_seconds": 5.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 5120000,
+        "endpoint_i_count": 3824998,
+        "endpoint_q_count": 3847182,
+        "saturated_complex_count": 4632853,
+        "saturation_fraction": 0.9048541015625,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": -1.299597265625,
+        "q_mean": -0.2501705078125,
+        "dc_offset_magnitude": 1.3234569640903104,
+        "mean_magnitude": 160.58376591074992,
+        "rms_magnitude": 163.76958910262843,
+        "max_magnitude": 180.31222920256963
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-9e5c1ee370b0d729",
+      "source_digest": "5f7631ac999ba1cc9475e7787499d7cd415a77e3ddf0620d228207692ea4faa8",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-9e5c1ee370b0d729.iq",
+      "session_id": "iq-1793886694006-1491327",
+      "acquisition_group": "iq-1793886694006-1491327",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 97700000.0,
+        "duration_seconds": 5.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 5120000,
+        "endpoint_i_count": 3815921,
+        "endpoint_q_count": 3834658,
+        "saturated_complex_count": 4611766,
+        "saturation_fraction": 0.900735546875,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": -1.6151396484375,
+        "q_mean": -0.495727734375,
+        "dc_offset_magnitude": 1.6895034982453814,
+        "mean_magnitude": 159.71299270388195,
+        "rms_magnitude": 163.2493241012999,
+        "max_magnitude": 180.31222920256963
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-077fa0079b5a31ab",
+      "source_digest": "39d1e51f62a45e4c0dad74ae0cc4addb8f45e0e04a9f6e2cd7f69aacea132c76",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-077fa0079b5a31ab.iq",
+      "session_id": "iq-1793980255396-2631387",
+      "acquisition_group": "iq-1793980255396-2631387",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 97755000.0,
+        "duration_seconds": 10.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 10240000,
+        "endpoint_i_count": 8321386,
+        "endpoint_q_count": 8369051,
+        "saturated_complex_count": 9754252,
+        "saturation_fraction": 0.952563671875,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": -1.22691279296875,
+        "q_mean": -0.25330947265625,
+        "dc_offset_magnitude": 1.2527891644198421,
+        "mean_magnitude": 166.47227232481117,
+        "rms_magnitude": 168.5080852514715,
+        "max_magnitude": 180.31222920256963
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-b1836e0fdd2675bf",
+      "source_digest": "22394c0cb66c5a572dbcd49d856a20f4af3fb3363a4aaa9b032053be6f026453",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-b1836e0fdd2675bf.iq",
+      "session_id": "iq-1793989829108-2779081",
+      "acquisition_group": "iq-1793989829108-2779081",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 97700000.0,
+        "duration_seconds": 5.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          }
+        },
+        "gain": null,
+        "gain_status": "unknown_not_recorded",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 5120000,
+        "endpoint_i_count": 4031728,
+        "endpoint_q_count": 4067003,
+        "saturated_complex_count": 4688545,
+        "saturation_fraction": 0.9157314453125,
+        "i_min": 0,
+        "i_max": 255,
+        "q_min": 0,
+        "q_max": 255,
+        "i_mean": -2.191148046875,
+        "q_mean": -0.493196875,
+        "dc_offset_magnitude": 2.245968147778123,
+        "mean_magnitude": 163.51076112113427,
+        "rms_magnitude": 166.3685645696119,
+        "max_magnitude": 180.31222920256963
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    },
+    {
+      "capture_id": "iq-1d2273bdf14fe6d3",
+      "source_digest": "bdaab0c6bbcc6fc6228bfa4b3d59b85654e23ff310b0127aa888a642cd7ccf58",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-1d2273bdf14fe6d3.iq",
+      "session_id": "iq-1794232034440-1016098",
+      "acquisition_group": "iq-1794232034440-1016098",
+      "observed_metadata": {
+        "source_kind": "imported_real_user_declared",
+        "datatype": "cu8",
+        "sample_rate_hz": 1024000.0,
+        "center_frequency_hz": 97700000.0,
+        "duration_seconds": 5.0,
+        "receiver": {
+          "index": 0,
+          "name": "Generic RTL2832U OEM",
+          "usb": {
+            "manufacturer": "Nooelec",
+            "product": "SMArt XTR v5",
+            "serial": "00000001",
+            "read_error": null
+          },
+          "identity": {
+            "quality": "unique_serial",
+            "selection_field": "usb_serial",
+            "selection_value": "00000001",
+            "warning": null
+          },
+          "gainCapabilities": {
+            "tuner": "E4000",
+            "supportedGainsDb": [
+              -1.0,
+              1.5,
+              4.0,
+              6.5,
+              9.0,
+              11.5,
+              14.0,
+              16.5,
+              19.0,
+              21.5,
+              24.0,
+              29.0,
+              34.0,
+              42.0
+            ],
+            "readError": null
+          }
+        },
+        "gain": {
+          "gainDb": 14.0,
+          "mode": "manual"
+        },
+        "gain_status": "recorded_manual",
+        "integrity": "verified_at_import"
+      },
+      "derived_quality": {
+        "complex_sample_count": 5120000,
+        "endpoint_i_count": 0,
+        "endpoint_q_count": 0,
+        "saturated_complex_count": 0,
+        "saturation_fraction": 0.0,
+        "i_min": 52,
+        "i_max": 211,
+        "q_min": 53,
+        "q_max": 209,
+        "i_mean": -0.1225630859375,
+        "q_mean": -0.6029734375,
+        "dc_offset_magnitude": 0.6153037269228014,
+        "mean_magnitude": 61.868571863818254,
+        "rms_magnitude": 63.5065181570955,
+        "max_magnitude": 84.03868156985806
+      },
+      "derived_feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "missing_or_inferred": [
+        "antenna is not recorded in the persisted capture/session metadata",
+        "historical gain is unknown when no gain object is persisted",
+        "signal family, modulation, transmitter, and physical identity are unknown"
+      ]
+    }
+  ]
+}
