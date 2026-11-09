@@ -436,6 +436,8 @@ impl JournalStore {
             audio_format: None,
             audio_rate_hz: None,
             provenance_note: None,
+            gain: None,
+            command_args: None,
         };
         self.create_session_with_plan(run_id, receiver, created_at_ms, &plan)
     }
@@ -524,6 +526,11 @@ impl JournalStore {
             }
             Ok(())
         })
+    }
+
+    pub fn update_effective_plan(&self, run_id: &str, plan: &serde_json::Value) -> Result<(), String> {
+        let encoded = serde_json::to_string(plan).map_err(|error| format!("could not encode effective plan: {error}"))?;
+        self.with_connection(|connection| connection.execute("UPDATE sessions SET effective_plan_json = ?2 WHERE run_id = ?1", params![run_id, encoded]).map(|_| ()).map_err(db_error))
     }
 
     pub fn set_capture_id(&self, run_id: &str, capture_id: &str) -> Result<(), String> {
@@ -4152,6 +4159,7 @@ mod tests {
                 selection_value: Some("TEST-0001".into()),
                 warning: None,
             },
+            gain_capabilities: None,
         }
     }
 
@@ -4911,6 +4919,8 @@ mod tests {
             audio_format: None,
             audio_rate_hz: None,
             provenance_note: None,
+            gain: None,
+            command_args: None,
         };
         store
             .create_session_with_plan("run-hop", &receiver(), 10, &plan)
@@ -4955,6 +4965,8 @@ mod tests {
             audio_format: None,
             audio_rate_hz: None,
             provenance_note: None,
+            gain: None,
+            command_args: None,
         };
         store
             .create_session_with_plan("run-frequency", &receiver(), 10, &plan)
@@ -4991,6 +5003,29 @@ mod tests {
                 .len(),
             2
         );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn capture_gain_provenance_survives_journal_reload() {
+        let path = temp_path("gain-provenance");
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let receiver = receiver();
+        store.create_session_with_metadata(
+            "iq-gain",
+            "iq_capture_live",
+            "rtl_sdr",
+            &receiver,
+            10,
+            97_700_000,
+            5,
+            &serde_json::json!({"centerFrequencyHz": 97_700_000, "durationSeconds": 5, "sampleRateHz": 1_024_000, "gain": {"mode": "manual", "gainDb": 14.0}}),
+            &serde_json::json!({"engine":"rtl_sdr","profileId":"iq_capture_cu8","profileVersion":2,"frequenciesHz":[97_700_000],"hopping":false,"dwellSeconds":null,"durationSeconds":5,"sampleRateHz":1_024_000,"coverageKind":"fixed_center_frequency","coverageNote":"test","gain":{"mode":"manual","gainDb":14.0},"commandArgs":["-f","97700000","-g","14.0"]}),
+        ).unwrap();
+        let reopened = JournalStore::open_for_test(path.clone()).unwrap();
+        let plan = reopened.get_session("iq-gain").unwrap().unwrap().session.effective_plan;
+        assert_eq!(plan.gain.unwrap()["gainDb"], 14.0);
+        assert_eq!(plan.command_args.unwrap()[3], "14.0");
         let _ = fs::remove_file(path);
     }
 

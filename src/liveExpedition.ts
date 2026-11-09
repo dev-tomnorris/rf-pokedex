@@ -27,6 +27,8 @@ export interface ExplorationPlan {
   audioFormat?: string | null;
   audioRateHz?: number | null;
   provenanceNote?: string | null;
+  gain?: { mode: "automatic" } | { mode: "manual"; gainDb: number };
+  commandArgs?: string[];
 }
 
 export interface LiveObservation {

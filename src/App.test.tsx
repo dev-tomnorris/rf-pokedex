@@ -353,6 +353,31 @@ describe("receiver scan panel", () => {
     expect(container.textContent).toContain("NOAA Weather Radio");
     expect(container.textContent).toContain("Audio path");
      expect(container.querySelector(".iq-capture-panel")).toBeNull();
+   });
+
+  it("exposes reported manual gains and sends the selected gain contract", async () => {
+    const receiver = { index: 0, name: "E4000 fixture", usb: { manufacturer: "Nooelec", product: "SMArt XTR v5", serial: "00000001", read_error: null }, identity: { quality: "unique_serial", selection_field: "usb_serial", selection_value: "00000001", warning: null }, gainCapabilities: { tuner: "E4000", supportedGainsDb: [-1, 1.5, 14], readError: null } };
+    invokeMock.mockImplementation((command) => command === "list_rtl_sdr_receivers" ? Promise.resolve({ receivers: [receiver] }) : command === "start_iq_capture" ? Promise.resolve("iq-gain-run") : Promise.resolve(undefined));
+    container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+    act(() => root?.render(<App />));
+    const mode = [...container.querySelectorAll("select")].find((select) => select.textContent?.includes("I/Q Capture")) as HTMLSelectElement;
+    act(() => { mode.value = "iq"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    const scan = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Scan receivers"));
+    await act(async () => { scan?.click(); await Promise.resolve(); });
+    const select = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Select for expedition"));
+    act(() => select?.click());
+    const frequency = container.querySelector<HTMLInputElement>('.iq-capture-panel input[type="number"]');
+    act(() => setInputValue(frequency, "97700000"));
+    const gainMode = [...container.querySelectorAll<HTMLSelectElement>(".iq-capture-panel select")].find((select) => select.textContent?.includes("Automatic"));
+    expect(gainMode?.textContent).toContain("Manual · reported values");
+    act(() => { gainMode!.value = "manual"; gainMode!.dispatchEvent(new Event("change", { bubbles: true })); });
+    const manualGain = container.querySelector<HTMLSelectElement>('[aria-label="Manual gain value"]');
+    expect(manualGain).toBeTruthy();
+    act(() => { manualGain!.value = "14"; manualGain!.dispatchEvent(new Event("change", { bubbles: true })); });
+    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Start I/Q capture"));
+    await act(async () => { start?.click(); await Promise.resolve(); });
+    const call = invokeMock.mock.calls.find(([command]) => command === "start_iq_capture");
+    expect(call?.[1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ gain: { mode: "manual", gainDb: 14 } }) }));
   });
 
   it("shows invalid-frequency and backend-start errors, then permits retry", async () => {

@@ -27,6 +27,11 @@ export interface ReceiverDescriptor {
   name: string | null;
   usb: UsbDescriptor;
   identity: ReceiverIdentity;
+  gainCapabilities?: {
+    tuner: string | null;
+    supportedGainsDb: number[] | null;
+    readError: string | null;
+  } | null;
 }
 
 export interface ReceiverScan {

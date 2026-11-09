@@ -81,6 +81,10 @@ pub struct ExplorationPlan {
     pub audio_rate_hz: Option<u64>,
     #[serde(default)]
     pub provenance_note: Option<String>,
+    #[serde(default)]
+    pub gain: Option<serde_json::Value>,
+    #[serde(default)]
+    pub command_args: Option<Vec<String>>,
 }
 
 fn validate_profile(request: ExplorationProfileRequest) -> Result<ExplorationPlan, LiveError> {
@@ -149,6 +153,8 @@ fn validate_profile(request: ExplorationProfileRequest) -> Result<ExplorationPla
         audio_format: None,
         audio_rate_hz: None,
         provenance_note: None,
+        gain: None,
+        command_args: None,
     })
 }
 
@@ -1704,6 +1710,7 @@ mod tests {
                 selection_value: Some("TEST-0001".into()),
                 warning: None,
             },
+            gain_capabilities: None,
         }
     }
 
@@ -1869,6 +1876,7 @@ mod tests {
                     selection_value: Some("serial".into()),
                     warning: None,
                 },
+                gain_capabilities: None,
             },
             configured_frequency_hz: CONFIGURED_FREQUENCY_HZ,
             max_duration_seconds: MAX_DURATION_SECONDS,

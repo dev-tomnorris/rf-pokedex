@@ -175,6 +175,7 @@ button:focus-visible {
   min-width: 0;
   min-height: 0;
   height: 100%;
+  container-type: inline-size;
   grid-column: 2;
   grid-row: 1;
   overflow-y: auto;
@@ -1708,6 +1709,12 @@ button:focus-visible {
 .explain-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
 .explain-grid p { margin: 0; font-size: 12px; }
 .explain-grid strong { color: #d8efad; }
+.iq-capture-panel .live-controls { grid-template-columns: repeat(4, minmax(190px, 1fr)); gap: 18px; }
+.iq-capture-panel .live-field { min-width: 0; }
+.iq-capture-panel .live-field select[aria-label="Manual gain value"] { margin-top: 2px; border-color: #526454; color: #cfe6b8; background: #17231d; }
+.iq-capture-panel .live-field small { max-width: 34rem; color: #9caf9f; font-size: var(--text-micro); line-height: 1.45; letter-spacing: 0; text-transform: none; }
+.iq-capture-panel .live-empty { gap: 8px; }
+.iq-capture-panel .quality-summary { margin-top: 4px; }
 
 @media (max-width: 900px) {
   .lab-import-grid, .plot-grid, .lab-bottom-grid { grid-template-columns: 1fr; }
@@ -1720,6 +1727,27 @@ button:focus-visible {
   .measurement-grid { grid-template-columns: 1fr 1fr; }
   .plot-heading { display: block; }
   .plot-heading > span { display: block; margin-top: 8px; }
+}
+
+@container (max-width: 1050px) {
+  .live-controls,
+  .iq-capture-panel .live-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .live-controls .primary-button,
+  .live-controls .stop-button { grid-column: 1 / -1; }
+  .lab-import-grid, .plot-grid, .lab-bottom-grid { grid-template-columns: 1fr; }
+  .capture-summary { display: grid; }
+  .capture-facts { min-width: 0; }
+}
+
+@container (max-width: 620px) {
+  .live-controls,
+  .iq-capture-panel .live-controls,
+  .raw-import-fields,
+  .lab-controls,
+  .explain-grid { grid-template-columns: 1fr; }
+  .live-controls .primary-button,
+  .live-controls .stop-button { grid-column: 1; }
+  .measurement-grid { grid-template-columns: 1fr 1fr; }
 }
 .heading-mark span {
   color: #91ab76;

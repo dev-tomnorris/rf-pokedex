@@ -58,6 +58,24 @@ describe("receiver discovery boundary", () => {
     ).toBe("usb_serial:SERIAL-B");
   });
 
+  it("preserves reported tuner capabilities from the native payload", async () => {
+    invokeMock.mockResolvedValueOnce({
+      receivers: [receiver({
+        gainCapabilities: {
+          tuner: "E4000",
+          supportedGainsDb: [-1, 1.5, 14],
+          readError: null,
+        },
+      })],
+    });
+    const scan = await scanReceivers();
+    expect(scan.receivers[0].gainCapabilities).toEqual({
+      tuner: "E4000",
+      supportedGainsDb: [-1, 1.5, 14],
+      readError: null,
+    });
+  });
+
   it("labels ambiguous and descriptor-limited identities honestly", () => {
     const duplicate = receiver({
       identity: {

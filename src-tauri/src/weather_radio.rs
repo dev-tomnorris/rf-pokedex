@@ -856,6 +856,7 @@ mod tests {
                 selection_value: Some("TEST-0001".into()),
                 warning: None,
             },
+            gain_capabilities: None,
         }
     }
 

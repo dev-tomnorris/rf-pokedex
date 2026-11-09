@@ -27,12 +27,25 @@ const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 const CAPTURE_DEADLINE_GRACE_SECONDS: u64 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum CaptureGain {
+    Automatic,
+    Manual { #[serde(rename= "gainDb", alias = "gain_db")] gain_db: f64 },
+}
+
+impl Default for CaptureGain {
+    fn default() -> Self { Self::Automatic }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaptureRequest {
     pub receiver: ReceiverDescriptor,
     pub center_frequency_hz: u64,
     pub duration_seconds: u64,
     pub sample_rate_hz: Option<u64>,
+    #[serde(default)]
+    pub gain: CaptureGain,
     #[serde(default)]
     pub approval_token: Option<String>,
 }
@@ -126,14 +139,16 @@ pub(crate) fn validate_agent_capture_proposal(
                 selection_value: Some(serial.into()),
                 warning: None,
             },
+            gain_capabilities: None,
         },
         center_frequency_hz: proposal.center_frequency_hz,
         duration_seconds: proposal.duration_seconds,
         sample_rate_hz: proposal.sample_rate_hz,
+        gain: CaptureGain::Automatic,
         approval_token: None,
     };
-    validate(&request_without_receiver)?;
-    let scan = discover_receivers(&LibRtlSdrEnumerator::default()).map_err(|error| CaptureError::ReceiverBlocked { message: error.to_string() })?;
+    let mut scan = discover_receivers(&LibRtlSdrEnumerator::default()).map_err(|error| CaptureError::ReceiverBlocked { message: error.to_string() })?;
+    crate::receiver_discovery::attach_gain_capabilities_for_capture(&mut scan);
     let matches = scan
         .receivers
         .into_iter()
@@ -167,6 +182,8 @@ pub struct CapturePlan {
     pub coverage_kind: String,
     pub coverage_note: String,
     pub provenance_note: Option<String>,
+    pub gain: CaptureGain,
+    pub command_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -341,7 +358,7 @@ pub async fn start_iq_capture(
     let plan = validate(&request)?;
     let run_id = format!("iq-{}-{}", now_ms(), std::process::id());
     let (stop_rx, cancel) = reserve_session(state.inner(), run_id.clone())?;
-    let requested = serde_json::json!({ "centerFrequencyHz": request.center_frequency_hz, "durationSeconds": request.duration_seconds, "sampleRateHz": IQ_SAMPLE_RATE_HZ });
+    let requested = serde_json::json!({ "centerFrequencyHz": request.center_frequency_hz, "durationSeconds": request.duration_seconds, "sampleRateHz": IQ_SAMPLE_RATE_HZ, "gain": request.gain });
     if let Err(message) = state.storage.create_session_with_metadata(
         &run_id,
         "iq_capture_live",
@@ -418,13 +435,24 @@ fn validate(request: &CaptureRequest) -> Result<CapturePlan, CaptureError> {
             message: "select a receiver with a unique USB serial before capturing".into(),
         });
     }
-    Ok(CapturePlan { engine: "rtl_sdr".into(), profile_id: "iq_capture_cu8".into(), profile_version: 1, frequencies_hz: vec![request.center_frequency_hz], hopping: false, dwell_seconds: None, duration_seconds: request.duration_seconds, sample_rate_hz: Some(IQ_SAMPLE_RATE_HZ), coverage_kind: "fixed_center_frequency".into(), coverage_note: "The center frequency is the receiver tuning center; a signal channel can be offset within the sampled bandwidth.".into(), provenance_note: Some("Live rtl_sdr bytes; no signal identity or decoder result is inferred.".into()) })
+    if let CaptureGain::Manual { gain_db } = &request.gain {
+        if !gain_db.is_finite() {
+            return Err(CaptureError::InvalidConfiguration { message: "manual gain must be a finite supported tuner value".into() });
+        }
+        let supported = request.receiver.gain_capabilities.as_ref().and_then(|caps| caps.supported_gains_db.as_ref()).ok_or_else(|| CaptureError::InvalidConfiguration { message: "manual gain is unavailable because this receiver has no known tuner gain capabilities".into() })?;
+        if !supported.iter().any(|supported_gain| (*supported_gain - *gain_db).abs() < 0.001) {
+            return Err(CaptureError::InvalidConfiguration { message: format!("manual gain {gain_db:.1} dB is not supported by the selected receiver") });
+        }
+    }
+    let gain = request.gain.clone();
+    Ok(CapturePlan { engine: "rtl_sdr".into(), profile_id: "iq_capture_cu8".into(), profile_version: 2, frequencies_hz: vec![request.center_frequency_hz], hopping: false, dwell_seconds: None, duration_seconds: request.duration_seconds, sample_rate_hz: Some(IQ_SAMPLE_RATE_HZ), coverage_kind: "fixed_center_frequency".into(), coverage_note: "The center frequency is the receiver tuning center; a signal channel can be offset within the sampled bandwidth.".into(), provenance_note: Some("Live rtl_sdr bytes; no signal identity or decoder result is inferred. Gain is requested configuration; applied tuner state is not independently verified.".into()), gain, command_args: build_argv(request.receiver.index, request.center_frequency_hz, request.duration_seconds, &request.gain) })
 }
 
 pub fn build_argv(
     receiver_index: u32,
     center_frequency_hz: u64,
     duration_seconds: u64,
+    gain: &CaptureGain,
 ) -> Vec<String> {
     vec![
         "-f".into(),
@@ -433,6 +461,11 @@ pub fn build_argv(
         IQ_SAMPLE_RATE_HZ.to_string(),
         "-d".into(),
         receiver_index.to_string(),
+        "-g".into(),
+        match gain {
+            CaptureGain::Automatic => "0".into(),
+            CaptureGain::Manual { gain_db } => format!("{gain_db:.1}"),
+        },
         "-n".into(),
         (IQ_SAMPLE_RATE_HZ * duration_seconds).to_string(),
         "-".into(),
@@ -446,7 +479,7 @@ fn run_capture(
     manager: &IqCaptureManager,
     storage: Arc<JournalStore>,
     selected: ReceiverDescriptor,
-    plan: CapturePlan,
+    mut plan: CapturePlan,
     run_id: String,
     stop_rx: mpsc::Receiver<()>,
     cancel: Arc<AtomicBool>,
@@ -462,7 +495,7 @@ fn run_capture(
             message: "Revalidating the selected receiver immediately before acquisition.".into(),
         },
     );
-    let scan = match discover_receivers(&LibRtlSdrEnumerator::default()) {
+    let mut scan = match discover_receivers(&LibRtlSdrEnumerator::default()) {
         Ok(scan) => scan,
         Err(error) => {
             finish_failure(
@@ -478,6 +511,9 @@ fn run_capture(
             return;
         }
     };
+
+    crate::receiver_discovery::attach_gain_capabilities_for_capture(&mut scan);
+
     let receiver = match revalidate(&selected, &scan) {
         Ok(receiver) => receiver,
         Err(error) => {
@@ -494,6 +530,29 @@ fn run_capture(
             return;
         }
     };
+    if let Err(error) = validate(&CaptureRequest {
+        receiver: receiver.clone(),
+        center_frequency_hz: plan.frequencies_hz[0],
+        duration_seconds: plan.duration_seconds,
+        sample_rate_hz: plan.sample_rate_hz,
+        gain: plan.gain.clone(),
+        approval_token: None,
+    }) {
+        finish_failure(&storage, &channel, &run_id, error.to_string(), expected, 0, None);
+        manager.clear(&run_id);
+        return;
+    }
+    plan.command_args = build_argv(
+        receiver.index,
+        plan.frequencies_hz[0],
+        plan.duration_seconds,
+        &plan.gain,
+    );
+    if let Err(error) = storage.update_effective_plan(&run_id, &serde_json::to_value(&plan).unwrap()) {
+        finish_failure(&storage, &channel, &run_id, format!("Journal command configuration could not be persisted: {error}"), expected, 0, None);
+        manager.clear(&run_id);
+        return;
+    }
     if cancel.load(Ordering::Acquire) || stop_rx.try_recv().is_ok() {
         finish_stopped(
             &storage,
@@ -519,11 +578,7 @@ fn run_capture(
     let _ = fs::remove_file(&staging);
     let executable = std::env::var("RF_POKEDEX_TEST_RTL_SDR").unwrap_or_else(|_| "rtl_sdr".into());
     let mut child = match Command::new(executable)
-        .args(build_argv(
-            receiver.index,
-            plan.frequencies_hz[0],
-            plan.duration_seconds,
-        ))
+        .args(&plan.command_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -630,7 +685,15 @@ fn run_capture(
                         title: Some("Native rtl_sdr I/Q capture".into()),
                         source_kind: Some("imported_real_user_declared".into()),
                     },
-                )
+                ).and_then(|mut imported| {
+                    let gain = match &plan.gain {
+                        CaptureGain::Automatic => "automatic (-g 0)".to_owned(),
+                        CaptureGain::Manual { gain_db } => format!("manual {gain_db:.1} dB"),
+                    };
+                    imported.notes = format!("Acquisition gain requested: {gain}. Applied tuner state was not independently verified. Command: rtl_sdr {}", plan.command_args.join(" "));
+                    storage.update_lab_capture(&imported)?;
+                    Ok(imported)
+                })
             }) {
             Ok(value) => {
                 capture = Some(value);
@@ -976,7 +1039,7 @@ fn read_bounded_diagnostics(reader: &mut impl Read, limit: usize) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::receiver_discovery::{ReceiverIdentity, SelectionField, UsbDescriptor};
+    use crate::receiver_discovery::{GainCapabilities, ReceiverIdentity, SelectionField, UsbDescriptor};
     use crate::spectrum_lab::{ImportRequest, import};
     use crate::storage::{CreateInvestigationRequest, JournalStore};
     use std::path::PathBuf;
@@ -1067,7 +1130,14 @@ mod tests {
                 selection_value: Some(serial.into()),
                 warning: None,
             },
+            gain_capabilities: None,
         }
+    }
+
+    fn receiver_with_gains(gains: Vec<f64>) -> ReceiverDescriptor {
+        let mut value = receiver(0, "E4000-TEST");
+        value.gain_capabilities = Some(GainCapabilities { tuner: Some("E4000".into()), supported_gains_db: Some(gains), read_error: None });
+        value
     }
 
     #[test]
@@ -1085,6 +1155,8 @@ mod tests {
             coverage_kind: "fixed_center_frequency".into(),
             coverage_note: "test coverage".into(),
             provenance_note: Some("live rtl_sdr".into()),
+            gain: CaptureGain::Automatic,
+            command_args: Vec::new(),
         };
         let events = vec![
             CaptureEvent::Stage {
@@ -1202,6 +1274,8 @@ mod tests {
                 coverage_kind: "fixed_center_frequency".into(),
                 coverage_note: "test coverage".into(),
                 provenance_note: Some("live rtl_sdr".into()),
+                gain: CaptureGain::Automatic,
+                command_args: Vec::new(),
             },
             expected_bytes: 10_240_000,
         })
@@ -1212,7 +1286,7 @@ mod tests {
     #[test]
     fn argv_is_bounded_and_exact() {
         assert_eq!(
-            build_argv(3, NOAA_TUNING_FREQUENCY_HZ, 5),
+            build_argv(3, NOAA_TUNING_FREQUENCY_HZ, 5, &CaptureGain::Automatic),
             [
                 "-f",
                 "162350000",
@@ -1220,6 +1294,8 @@ mod tests {
                 "1024000",
                 "-d",
                 "3",
+                "-g",
+                "0",
                 "-n",
                 "5120000",
                 "-"
@@ -1260,6 +1336,7 @@ mod tests {
             center_frequency_hz: NOAA_TUNING_FREQUENCY_HZ,
             duration_seconds: 5,
             sample_rate_hz: Some(IQ_SAMPLE_RATE_HZ),
+            gain: CaptureGain::Automatic,
             approval_token: None,
         };
         assert!(validate(&request).is_ok());
@@ -1267,6 +1344,39 @@ mod tests {
         assert!(validate(&request).is_err());
         request.sample_rate_hz = Some(2_048_000);
         assert!(validate(&request).is_err());
+    }
+
+    #[test]
+    fn gain_validation_keeps_automatic_distinct_and_accepts_reported_e4000_value() {
+        let mut request = CaptureRequest { receiver: receiver_with_gains(vec![-1.0, 1.5, 14.0]), center_frequency_hz: 97_700_000, duration_seconds: 5, sample_rate_hz: Some(IQ_SAMPLE_RATE_HZ), gain: CaptureGain::Automatic, approval_token: None };
+        assert!(validate(&request).is_ok());
+        request.gain = CaptureGain::Manual { gain_db: 14.0 };
+        assert_eq!(build_argv(0, request.center_frequency_hz, request.duration_seconds, &request.gain)[7], "14.0");
+        assert!(validate(&request).is_ok());
+    }
+
+    #[test]
+    fn gain_wire_format_accepts_current_and_historical_manual_field_names() {
+        assert_eq!(
+            serde_json::from_value::<CaptureGain>(serde_json::json!({"mode": "manual", "gainDb": 14.0})).unwrap(),
+            CaptureGain::Manual { gain_db: 14.0 }
+        );
+        assert_eq!(
+            serde_json::from_value::<CaptureGain>(serde_json::json!({"mode": "manual", "gain_db": 14.0})).unwrap(),
+            CaptureGain::Manual { gain_db: 14.0 }
+        );
+        assert_eq!(serde_json::from_value::<CaptureGain>(serde_json::json!({"mode": "automatic"})).unwrap(), CaptureGain::Automatic);
+    }
+
+    #[test]
+    fn gain_validation_rejects_zero_manual_unsupported_and_unknown_capabilities() {
+        let mut request = CaptureRequest { receiver: receiver_with_gains(vec![-1.0, 14.0]), center_frequency_hz: 97_700_000, duration_seconds: 5, sample_rate_hz: Some(IQ_SAMPLE_RATE_HZ), gain: CaptureGain::Manual { gain_db: 0.0 }, approval_token: None };
+        assert!(validate(&request).is_err());
+        request.gain = CaptureGain::Manual { gain_db: 9.0 };
+        assert!(validate(&request).is_err());
+        request.receiver.gain_capabilities = None;
+        assert!(validate(&request).unwrap_err().to_string().contains("no known tuner gain capabilities"));
+        assert_eq!(build_argv(0, request.center_frequency_hz, request.duration_seconds, &CaptureGain::Automatic)[7], "0");
     }
 
     #[test]
@@ -1323,6 +1433,7 @@ mod tests {
             duration_seconds: 10,
             sample_rate_hz: Some(IQ_SAMPLE_RATE_HZ),
             approval_token: Some("approval-test".into()),
+            gain: CaptureGain::Automatic,
         };
         let approvals = Mutex::new(HashMap::from([("approval-test".into(), request.clone())]));
         let mut altered = request.clone();

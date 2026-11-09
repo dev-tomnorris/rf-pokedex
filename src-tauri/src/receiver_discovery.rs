@@ -1,6 +1,6 @@
 use libloading::{Library, Symbol};
 use serde::{Deserialize, Serialize};
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fmt::{Display, Formatter};
 
 const USB_STRING_CAPACITY: usize = 256;
@@ -55,15 +55,25 @@ pub struct UsbDescriptor {
     pub read_error: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReceiverDescriptor {
     pub index: u32,
     pub name: Option<String>,
     pub usb: UsbDescriptor,
     pub identity: ReceiverIdentity,
+    #[serde(default, rename = "gainCapabilities", alias = "gain_capabilities")]
+    pub gain_capabilities: Option<GainCapabilities>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GainCapabilities {
+    pub tuner: Option<String>,
+    pub supported_gains_db: Option<Vec<f64>>,
+    pub read_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReceiverScan {
     pub receivers: Vec<ReceiverDescriptor>,
 }
@@ -194,6 +204,7 @@ fn normalize_receiver(
         name: receiver.name,
         usb,
         identity,
+        gain_capabilities: None,
     }
 }
 
@@ -302,7 +313,88 @@ fn buffer_string(buffer: &[c_char; USB_STRING_CAPACITY]) -> Option<String> {
 
 #[tauri::command]
 pub async fn list_rtl_sdr_receivers() -> Result<ReceiverScan, ReceiverDiscoveryError> {
-    discover_receivers_on_worker(LibRtlSdrEnumerator::default()).await
+    discover_receivers_with_capabilities_on_worker(LibRtlSdrEnumerator::default()).await
+}
+
+async fn discover_receivers_with_capabilities_on_worker(
+    enumerator: LibRtlSdrEnumerator,
+) -> Result<ReceiverScan, ReceiverDiscoveryError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut scan = discover_receivers(&enumerator)?;
+        attach_gain_capabilities(&mut scan);
+        Ok(scan)
+    })
+    .await
+    .map_err(|error| ReceiverDiscoveryError::EnumerationFailed {
+        message: format!("read-only discovery worker failed: {error}"),
+    })?
+}
+
+fn attach_gain_capabilities(scan: &mut ReceiverScan) {
+    let Ok(library) = LibRtlSdrEnumerator::default().load_library() else {
+        return;
+    };
+    type Device = *mut c_void;
+    let open: Symbol<unsafe extern "C" fn(*mut Device, u32) -> c_int> = unsafe {
+        match library.get(b"rtlsdr_open\0") {
+            Ok(symbol) => symbol,
+            Err(_) => return,
+        }
+    };
+    let close: Symbol<unsafe extern "C" fn(Device) -> c_int> = unsafe {
+        match library.get(b"rtlsdr_close\0") {
+            Ok(symbol) => symbol,
+            Err(_) => return,
+        }
+    };
+    let tuner_type: Symbol<unsafe extern "C" fn(Device) -> c_int> = unsafe {
+        match library.get(b"rtlsdr_get_tuner_type\0") {
+            Ok(symbol) => symbol,
+            Err(_) => return,
+        }
+    };
+    let tuner_gains: Symbol<unsafe extern "C" fn(Device, *mut c_int) -> c_int> = unsafe {
+        match library.get(b"rtlsdr_get_tuner_gains\0") {
+            Ok(symbol) => symbol,
+            Err(_) => return,
+        }
+    };
+    for receiver in &mut scan.receivers {
+        let mut device: Device = std::ptr::null_mut();
+        let result = unsafe { open(&mut device, receiver.index) };
+        if result != 0 || device.is_null() {
+            receiver.gain_capabilities = Some(GainCapabilities { tuner: None, supported_gains_db: None, read_error: Some(format!("rtlsdr_open failed with {result}")) });
+            continue;
+        }
+        let tuner = match unsafe { tuner_type(device) } {
+            1 => Some("E4000".into()),
+            2 => Some("FC0012".into()),
+            3 => Some("FC0013".into()),
+            4 => Some("FC2580".into()),
+            5 => Some("R820T".into()),
+            6 => Some("R828D".into()),
+            _ => None,
+        };
+        let count = unsafe { tuner_gains(device, std::ptr::null_mut()) };
+        let supported_gains_db = if count > 0 {
+            let mut gains = vec![0; count as usize];
+            let returned = unsafe { tuner_gains(device, gains.as_mut_ptr()) };
+            if returned > 0 {
+                gains.truncate(returned as usize);
+                Some(gains.into_iter().map(|gain| gain as f64 / 10.0).collect())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        unsafe { close(device); }
+        receiver.gain_capabilities = Some(GainCapabilities { tuner, supported_gains_db, read_error: None });
+    }
+}
+
+pub(crate) fn attach_gain_capabilities_for_capture(scan: &mut ReceiverScan) {
+    attach_gain_capabilities(scan);
 }
 
 async fn discover_receivers_on_worker<E>(
@@ -364,6 +456,23 @@ mod tests {
             scan.receivers[0].identity.selection_field,
             SelectionField::UsbSerial
         );
+    }
+
+    #[test]
+    fn serializes_tuner_capabilities_with_the_frontend_contract() {
+        let mut scan = discover_receivers(&FakeEnumerator {
+            result: Ok(vec![receiver(0, Some("E4000-TEST"))]),
+        })
+        .unwrap();
+        scan.receivers[0].gain_capabilities = Some(GainCapabilities {
+            tuner: Some("E4000".into()),
+            supported_gains_db: Some(vec![-1.0, 14.0]),
+            read_error: None,
+        });
+        let value = serde_json::to_value(scan.receivers[0].clone()).unwrap();
+        assert_eq!(value["gainCapabilities"]["tuner"], "E4000");
+        assert_eq!(value["gainCapabilities"]["supportedGainsDb"][1], 14.0);
+        assert!(value.get("gain_capabilities").is_none());
     }
 
     #[test]
