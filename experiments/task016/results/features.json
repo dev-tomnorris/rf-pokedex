@@ -1,0 +1,1027 @@
+{
+  "experiment": "task016-controlled-rf-gain-experiment",
+  "feature_columns": [
+    "spectral_centroid_offset_hz",
+    "spectral_spread_hz",
+    "occupied_bandwidth_hz",
+    "spectral_flatness",
+    "energy_coefficient_variation"
+  ],
+  "source_rows": [
+    {
+      "capture_id": "iq-1d2273bdf14fe6d3",
+      "source_digest": "bdaab0c6bbcc6fc6228bfa4b3d59b85654e23ff310b0127aa888a642cd7ccf58",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-1d2273bdf14fe6d3.iq",
+      "source_name": "rtl_sdr live capture iq-1794232034440-1016098.cu8",
+      "data_bytes": 10240000,
+      "datatype": "cu8",
+      "sample_rate_hz": 1024000.0,
+      "center_frequency_hz": 97700000.0,
+      "duration_seconds": 5.0,
+      "imported_at_ms": 1794232041785,
+      "integrity": "verified_at_import",
+      "notes": "Acquisition gain requested: automatic (-g 0). Applied tuner state was not independently verified. Command: rtl_sdr -f 97700000 -s 1024000 -d 0 -g 0 -n 5120000 -",
+      "quality": {
+        "complex_sample_count": 5120000,
+        "endpoint_i_count": 0,
+        "endpoint_q_count": 0,
+        "saturated_complex_count": 0,
+        "saturation_fraction": 0.0,
+        "i_min": 52,
+        "i_max": 211,
+        "q_min": 53,
+        "q_max": 209,
+        "i_mean": -0.1225630859375,
+        "q_mean": -0.6029734375,
+        "dc_offset_magnitude": 0.6153037269228014,
+        "mean_magnitude": 61.868571863818254,
+        "rms_magnitude": 63.5065181570955,
+        "max_magnitude": 84.03868156985806
+      },
+      "features": {
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann",
+        "window_starts": [
+          0,
+          731282,
+          1462564,
+          2193846,
+          2925129,
+          3656411,
+          4387693,
+          5118976
+        ],
+        "coverage_start_sample": 0,
+        "coverage_end_sample": 5120000,
+        "spectral_lower_hz": 97188000.0,
+        "spectral_upper_hz": 98211000.0,
+        "spectral_centroid_offset_hz": -47470.059742508,
+        "spectral_centroid_frequency_hz": 97652529.94025749,
+        "spectral_spread_hz": 25513.401728089022,
+        "spectral_flatness": 0.008551390600472612,
+        "occupied_bandwidth_hz": 502000.0,
+        "occupancy_threshold_db": 6.0,
+        "spectral_floor_db": -57.54674096226324,
+        "energy_mean": 0.23375162295997143,
+        "energy_coefficient_variation": 0.0026124499757256055,
+        "energy_range_db": 0.03670258071238191,
+        "sampled_complex_count": 8192,
+        "total_complex_count": 5120000
+      },
+      "feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "quality_eligible": true,
+      "invalid_fraction": 0.0,
+      "complex_sample_count": 5120000,
+      "endpoint_i_count": 0,
+      "endpoint_q_count": 0,
+      "saturated_complex_count": 0,
+      "saturation_fraction": 0.0,
+      "i_min": 52,
+      "i_max": 211,
+      "q_min": 53,
+      "q_max": 209,
+      "i_mean": -0.1225630859375,
+      "q_mean": -0.6029734375,
+      "dc_offset_magnitude": 0.6153037269228014,
+      "mean_magnitude": 61.868571863818254,
+      "rms_magnitude": 63.5065181570955,
+      "max_magnitude": 84.03868156985806,
+      "fft_size": 1024,
+      "hop_size": 512,
+      "window": "hann",
+      "window_starts": [
+        0,
+        731282,
+        1462564,
+        2193846,
+        2925129,
+        3656411,
+        4387693,
+        5118976
+      ],
+      "coverage_start_sample": 0,
+      "coverage_end_sample": 5120000,
+      "spectral_lower_hz": 97188000.0,
+      "spectral_upper_hz": 98211000.0,
+      "spectral_centroid_offset_hz": -47470.059742508,
+      "spectral_centroid_frequency_hz": 97652529.94025749,
+      "spectral_spread_hz": 25513.401728089022,
+      "spectral_flatness": 0.008551390600472612,
+      "occupied_bandwidth_hz": 502000.0,
+      "occupancy_threshold_db": 6.0,
+      "spectral_floor_db": -57.54674096226324,
+      "energy_mean": 0.23375162295997143,
+      "energy_coefficient_variation": 0.0026124499757256055,
+      "energy_range_db": 0.03670258071238191,
+      "sampled_complex_count": 8192,
+      "total_complex_count": 5120000,
+      "referenced_session_ids": [
+        "iq-1794235975071-1053394",
+        "iq-1794235995844-1053394",
+        "iq-1794236013970-1053394",
+        "iq-1794236037899-1053394"
+      ],
+      "referenced_conditions": [
+        "automatic",
+        "manual_-1.0_db",
+        "manual_14.0_db"
+      ],
+      "capture_row_note_is_condition_ambiguous": true
+    },
+    {
+      "capture_id": "iq-3d650a9ee3351d03",
+      "source_digest": "f705c4e1b50496b865320e58f7e5aa0c6bbd631265b573ee601cded7eecf1b7b",
+      "file_path": "/home/devtom/.local/share/local.rfpokedex.foundation/lab-captures/iq-3d650a9ee3351d03.iq",
+      "source_name": "rtl_sdr live capture iq-1794235964353-1053394.cu8",
+      "data_bytes": 10240000,
+      "datatype": "cu8",
+      "sample_rate_hz": 1024000.0,
+      "center_frequency_hz": 97700000.0,
+      "duration_seconds": 5.0,
+      "imported_at_ms": 1794235971718,
+      "integrity": "verified_at_import",
+      "notes": "Acquisition gain requested: automatic (-g 0). Applied tuner state was not independently verified. Command: rtl_sdr -f 97700000 -s 1024000 -d 0 -g 0 -n 5120000 -",
+      "quality": {
+        "complex_sample_count": 5120000,
+        "endpoint_i_count": 0,
+        "endpoint_q_count": 0,
+        "saturated_complex_count": 0,
+        "saturation_fraction": 0.0,
+        "i_min": 52,
+        "i_max": 211,
+        "q_min": 53,
+        "q_max": 209,
+        "i_mean": -0.1226791015625,
+        "q_mean": -0.603041796875,
+        "dc_offset_magnitude": 0.6153938338482203,
+        "mean_magnitude": 61.8697403010421,
+        "rms_magnitude": 63.50714050342587,
+        "max_magnitude": 84.03868156985806
+      },
+      "features": {
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann",
+        "window_starts": [
+          0,
+          731282,
+          1462564,
+          2193846,
+          2925129,
+          3656411,
+          4387693,
+          5118976
+        ],
+        "coverage_start_sample": 0,
+        "coverage_end_sample": 5120000,
+        "spectral_lower_hz": 97188000.0,
+        "spectral_upper_hz": 98211000.0,
+        "spectral_centroid_offset_hz": -46327.82600434064,
+        "spectral_centroid_frequency_hz": 97653672.17399566,
+        "spectral_spread_hz": 22443.0051763785,
+        "spectral_flatness": 0.006193339272052177,
+        "occupied_bandwidth_hz": 870000.0,
+        "occupancy_threshold_db": 6.0,
+        "spectral_floor_db": -58.521785547943104,
+        "energy_mean": 0.2530950456857681,
+        "energy_coefficient_variation": 0.035513171624601374,
+        "energy_range_db": 0.45233396483031935,
+        "sampled_complex_count": 8192,
+        "total_complex_count": 5120000
+      },
+      "feature_settings": {
+        "feature_schema_version": "rf-pokedex-features-1",
+        "algorithm_version": "rf-pokedex-dsp-1",
+        "fft_size": 1024,
+        "hop_size": 512,
+        "window": "hann"
+      },
+      "quality_eligible": true,
+      "invalid_fraction": 0.0,
+      "complex_sample_count": 5120000,
+      "endpoint_i_count": 0,
+      "endpoint_q_count": 0,
+      "saturated_complex_count": 0,
+      "saturation_fraction": 0.0,
+      "i_min": 52,
+      "i_max": 211,
+      "q_min": 53,
+      "q_max": 209,
+      "i_mean": -0.1226791015625,
+      "q_mean": -0.603041796875,
+      "dc_offset_magnitude": 0.6153938338482203,
+      "mean_magnitude": 61.8697403010421,
+      "rms_magnitude": 63.50714050342587,
+      "max_magnitude": 84.03868156985806,
+      "fft_size": 1024,
+      "hop_size": 512,
+      "window": "hann",
+      "window_starts": [
+        0,
+        731282,
+        1462564,
+        2193846,
+        2925129,
+        3656411,
+        4387693,
+        5118976
+      ],
+      "coverage_start_sample": 0,
+      "coverage_end_sample": 5120000,
+      "spectral_lower_hz": 97188000.0,
+      "spectral_upper_hz": 98211000.0,
+      "spectral_centroid_offset_hz": -46327.82600434064,
+      "spectral_centroid_frequency_hz": 97653672.17399566,
+      "spectral_spread_hz": 22443.0051763785,
+      "spectral_flatness": 0.006193339272052177,
+      "occupied_bandwidth_hz": 870000.0,
+      "occupancy_threshold_db": 6.0,
+      "spectral_floor_db": -58.521785547943104,
+      "energy_mean": 0.2530950456857681,
+      "energy_coefficient_variation": 0.035513171624601374,
+      "energy_range_db": 0.45233396483031935,
+      "sampled_complex_count": 8192,
+      "total_complex_count": 5120000,
+      "referenced_session_ids": [
+        "iq-1794235964353-1053394",
+        "iq-1794235984456-1053394",
+        "iq-1794236004387-1053394",
+        "iq-1794236025793-1053394",
+        "iq-1794236046314-1053394"
+      ],
+      "referenced_conditions": [
+        "automatic",
+        "manual_-1.0_db",
+        "manual_14.0_db"
+      ],
+      "capture_row_note_is_condition_ambiguous": true
+    }
+  ],
+  "session_rows": [
+    {
+      "session_id": "iq-1794235964353-1053394",
+      "capture_id": "iq-3d650a9ee3351d03",
+      "source_digest": "f705c4e1b50496b865320e58f7e5aa0c6bbd631265b573ee601cded7eecf1b7b",
+      "created_at_ms": 1794235964353,
+      "condition": "manual_-1.0_db",
+      "gain": {
+        "gainDb": -1.0,
+        "mode": "manual"
+      },
+      "configured_frequency_hz": 97700000,
+      "sample_rate_hz": 1024000,
+      "outcome": "ended",
+      "command_args": [
+        "-f",
+        "97700000",
+        "-s",
+        "1024000",
+        "-d",
+        "0",
+        "-g",
+        "-1.0",
+        "-n",
+        "5120000",
+        "-"
+      ],
+      "receiver": {
+        "index": 0,
+        "name": "Generic RTL2832U OEM",
+        "usb": {
+          "manufacturer": "Nooelec",
+          "product": "SMArt XTR v5",
+          "serial": "00000001",
+          "read_error": null
+        },
+        "identity": {
+          "quality": "unique_serial",
+          "selection_field": "usb_serial",
+          "selection_value": "00000001",
+          "warning": null
+        },
+        "gainCapabilities": {
+          "tuner": "E4000",
+          "supportedGainsDb": [
+            -1.0,
+            1.5,
+            4.0,
+            6.5,
+            9.0,
+            11.5,
+            14.0,
+            16.5,
+            19.0,
+            21.5,
+            24.0,
+            29.0,
+            34.0,
+            42.0
+          ],
+          "readError": null
+        }
+      },
+      "source_file_imported_at_ms": 1794235971718,
+      "source_file_is_post_cutoff": true,
+      "saturation_fraction": 0.0,
+      "rms_magnitude": 63.50714050342587,
+      "dc_offset_magnitude": 0.6153938338482203,
+      "spectral_centroid_offset_hz": -46327.82600434064,
+      "spectral_spread_hz": 22443.0051763785,
+      "occupied_bandwidth_hz": 870000.0,
+      "spectral_flatness": 0.006193339272052177,
+      "energy_coefficient_variation": 0.035513171624601374
+    },
+    {
+      "session_id": "iq-1794235975071-1053394",
+      "capture_id": "iq-1d2273bdf14fe6d3",
+      "source_digest": "bdaab0c6bbcc6fc6228bfa4b3d59b85654e23ff310b0127aa888a642cd7ccf58",
+      "created_at_ms": 1794235975071,
+      "condition": "manual_-1.0_db",
+      "gain": {
+        "gainDb": -1.0,
+        "mode": "manual"
+      },
+      "configured_frequency_hz": 97700000,
+      "sample_rate_hz": 1024000,
+      "outcome": "ended",
+      "command_args": [
+        "-f",
+        "97700000",
+        "-s",
+        "1024000",
+        "-d",
+        "0",
+        "-g",
+        "-1.0",
+        "-n",
+        "5120000",
+        "-"
+      ],
+      "receiver": {
+        "index": 0,
+        "name": "Generic RTL2832U OEM",
+        "usb": {
+          "manufacturer": "Nooelec",
+          "product": "SMArt XTR v5",
+          "serial": "00000001",
+          "read_error": null
+        },
+        "identity": {
+          "quality": "unique_serial",
+          "selection_field": "usb_serial",
+          "selection_value": "00000001",
+          "warning": null
+        },
+        "gainCapabilities": {
+          "tuner": "E4000",
+          "supportedGainsDb": [
+            -1.0,
+            1.5,
+            4.0,
+            6.5,
+            9.0,
+            11.5,
+            14.0,
+            16.5,
+            19.0,
+            21.5,
+            24.0,
+            29.0,
+            34.0,
+            42.0
+          ],
+          "readError": null
+        }
+      },
+      "source_file_imported_at_ms": 1794232041785,
+      "source_file_is_post_cutoff": false,
+      "saturation_fraction": 0.0,
+      "rms_magnitude": 63.5065181570955,
+      "dc_offset_magnitude": 0.6153037269228014,
+      "spectral_centroid_offset_hz": -47470.059742508,
+      "spectral_spread_hz": 25513.401728089022,
+      "occupied_bandwidth_hz": 502000.0,
+      "spectral_flatness": 0.008551390600472612,
+      "energy_coefficient_variation": 0.0026124499757256055
+    },
+    {
+      "session_id": "iq-1794235984456-1053394",
+      "capture_id": "iq-3d650a9ee3351d03",
+      "source_digest": "f705c4e1b50496b865320e58f7e5aa0c6bbd631265b573ee601cded7eecf1b7b",
+      "created_at_ms": 1794235984456,
+      "condition": "manual_-1.0_db",
+      "gain": {
+        "gainDb": -1.0,
+        "mode": "manual"
+      },
+      "configured_frequency_hz": 97700000,
+      "sample_rate_hz": 1024000,
+      "outcome": "ended",
+      "command_args": [
+        "-f",
+        "97700000",
+        "-s",
+        "1024000",
+        "-d",
+        "0",
+        "-g",
+        "-1.0",
+        "-n",
+        "5120000",
+        "-"
+      ],
+      "receiver": {
+        "index": 0,
+        "name": "Generic RTL2832U OEM",
+        "usb": {
+          "manufacturer": "Nooelec",
+          "product": "SMArt XTR v5",
+          "serial": "00000001",
+          "read_error": null
+        },
+        "identity": {
+          "quality": "unique_serial",
+          "selection_field": "usb_serial",
+          "selection_value": "00000001",
+          "warning": null
+        },
+        "gainCapabilities": {
+          "tuner": "E4000",
+          "supportedGainsDb": [
+            -1.0,
+            1.5,
+            4.0,
+            6.5,
+            9.0,
+            11.5,
+            14.0,
+            16.5,
+            19.0,
+            21.5,
+            24.0,
+            29.0,
+            34.0,
+            42.0
+          ],
+          "readError": null
+        }
+      },
+      "source_file_imported_at_ms": 1794235971718,
+      "source_file_is_post_cutoff": true,
+      "saturation_fraction": 0.0,
+      "rms_magnitude": 63.50714050342587,
+      "dc_offset_magnitude": 0.6153938338482203,
+      "spectral_centroid_offset_hz": -46327.82600434064,
+      "spectral_spread_hz": 22443.0051763785,
+      "occupied_bandwidth_hz": 870000.0,
+      "spectral_flatness": 0.006193339272052177,
+      "energy_coefficient_variation": 0.035513171624601374
+    },
+    {
+      "session_id": "iq-1794235995844-1053394",
+      "capture_id": "iq-1d2273bdf14fe6d3",
+      "source_digest": "bdaab0c6bbcc6fc6228bfa4b3d59b85654e23ff310b0127aa888a642cd7ccf58",
+      "created_at_ms": 1794235995844,
+      "condition": "manual_14.0_db",
+      "gain": {
+        "gainDb": 14.0,
+        "mode": "manual"
+      },
+      "configured_frequency_hz": 97700000,
+      "sample_rate_hz": 1024000,
+      "outcome": "ended",
+      "command_args": [
+        "-f",
+        "97700000",
+        "-s",
+        "1024000",
+        "-d",
+        "0",
+        "-g",
+        "14.0",
+        "-n",
+        "5120000",
+        "-"
+      ],
+      "receiver": {
+        "index": 0,
+        "name": "Generic RTL2832U OEM",
+        "usb": {
+          "manufacturer": "Nooelec",
+          "product": "SMArt XTR v5",
+          "serial": "00000001",
+          "read_error": null
+        },
+        "identity": {
+          "quality": "unique_serial",
+          "selection_field": "usb_serial",
+          "selection_value": "00000001",
+          "warning": null
+        },
+        "gainCapabilities": {
+          "tuner": "E4000",
+          "supportedGainsDb": [
+            -1.0,
+            1.5,
+            4.0,
+            6.5,
+            9.0,
+            11.5,
+            14.0,
+            16.5,
+            19.0,
+            21.5,
+            24.0,
+            29.0,
+            34.0,
+            42.0
+          ],
+          "readError": null
+        }
+      },
+      "source_file_imported_at_ms": 1794232041785,
+      "source_file_is_post_cutoff": false,
+      "saturation_fraction": 0.0,
+      "rms_magnitude": 63.5065181570955,
+      "dc_offset_magnitude": 0.6153037269228014,
+      "spectral_centroid_offset_hz": -47470.059742508,
+      "spectral_spread_hz": 25513.401728089022,
+      "occupied_bandwidth_hz": 502000.0,
+      "spectral_flatness": 0.008551390600472612,
+      "energy_coefficient_variation": 0.0026124499757256055
+    },
+    {
+      "session_id": "iq-1794236004387-1053394",
+      "capture_id": "iq-3d650a9ee3351d03",
+      "source_digest": "f705c4e1b50496b865320e58f7e5aa0c6bbd631265b573ee601cded7eecf1b7b",
+      "created_at_ms": 1794236004387,
+      "condition": "manual_14.0_db",
+      "gain": {
+        "gainDb": 14.0,
+        "mode": "manual"
+      },
+      "configured_frequency_hz": 97700000,
+      "sample_rate_hz": 1024000,
+      "outcome": "ended",
+      "command_args": [
+        "-f",
+        "97700000",
+        "-s",
+        "1024000",
+        "-d",
+        "0",
+        "-g",
+        "14.0",
+        "-n",
+        "5120000",
+        "-"
+      ],
+      "receiver": {
+        "index": 0,
+        "name": "Generic RTL2832U OEM",
+        "usb": {
+          "manufacturer": "Nooelec",
+          "product": "SMArt XTR v5",
+          "serial": "00000001",
+          "read_error": null
+        },
+        "identity": {
+          "quality": "unique_serial",
+          "selection_field": "usb_serial",
+          "selection_value": "00000001",
+          "warning": null
+        },
+        "gainCapabilities": {
+          "tuner": "E4000",
+          "supportedGainsDb": [
+            -1.0,
+            1.5,
+            4.0,
+            6.5,
+            9.0,
+            11.5,
+            14.0,
+            16.5,
+            19.0,
+            21.5,
+            24.0,
+            29.0,
+            34.0,
+            42.0
+          ],
+          "readError": null
+        }
+      },
+      "source_file_imported_at_ms": 1794235971718,
+      "source_file_is_post_cutoff": true,
+      "saturation_fraction": 0.0,
+      "rms_magnitude": 63.50714050342587,
+      "dc_offset_magnitude": 0.6153938338482203,
+      "spectral_centroid_offset_hz": -46327.82600434064,
+      "spectral_spread_hz": 22443.0051763785,
+      "occupied_bandwidth_hz": 870000.0,
+      "spectral_flatness": 0.006193339272052177,
+      "energy_coefficient_variation": 0.035513171624601374
+    },
+    {
+      "session_id": "iq-1794236013970-1053394",
+      "capture_id": "iq-1d2273bdf14fe6d3",
+      "source_digest": "bdaab0c6bbcc6fc6228bfa4b3d59b85654e23ff310b0127aa888a642cd7ccf58",
+      "created_at_ms": 1794236013970,
+      "condition": "manual_14.0_db",
+      "gain": {
+        "gainDb": 14.0,
+        "mode": "manual"
+      },
+      "configured_frequency_hz": 97700000,
+      "sample_rate_hz": 1024000,
+      "outcome": "ended",
+      "command_args": [
+        "-f",
+        "97700000",
+        "-s",
+        "1024000",
+        "-d",
+        "0",
+        "-g",
+        "14.0",
+        "-n",
+        "5120000",
+        "-"
+      ],
+      "receiver": {
+        "index": 0,
+        "name": "Generic RTL2832U OEM",
+        "usb": {
+          "manufacturer": "Nooelec",
+          "product": "SMArt XTR v5",
+          "serial": "00000001",
+          "read_error": null
+        },
+        "identity": {
+          "quality": "unique_serial",
+          "selection_field": "usb_serial",
+          "selection_value": "00000001",
+          "warning": null
+        },
+        "gainCapabilities": {
+          "tuner": "E4000",
+          "supportedGainsDb": [
+            -1.0,
+            1.5,
+            4.0,
+            6.5,
+            9.0,
+            11.5,
+            14.0,
+            16.5,
+            19.0,
+            21.5,
+            24.0,
+            29.0,
+            34.0,
+            42.0
+          ],
+          "readError": null
+        }
+      },
+      "source_file_imported_at_ms": 1794232041785,
+      "source_file_is_post_cutoff": false,
+      "saturation_fraction": 0.0,
+      "rms_magnitude": 63.5065181570955,
+      "dc_offset_magnitude": 0.6153037269228014,
+      "spectral_centroid_offset_hz": -47470.059742508,
+      "spectral_spread_hz": 25513.401728089022,
+      "occupied_bandwidth_hz": 502000.0,
+      "spectral_flatness": 0.008551390600472612,
+      "energy_coefficient_variation": 0.0026124499757256055
+    },
+    {
+      "session_id": "iq-1794236025793-1053394",
+      "capture_id": "iq-3d650a9ee3351d03",
+      "source_digest": "f705c4e1b50496b865320e58f7e5aa0c6bbd631265b573ee601cded7eecf1b7b",
+      "created_at_ms": 1794236025793,
+      "condition": "automatic",
+      "gain": {
+        "mode": "automatic"
+      },
+      "configured_frequency_hz": 97700000,
+      "sample_rate_hz": 1024000,
+      "outcome": "ended",
+      "command_args": [
+        "-f",
+        "97700000",
+        "-s",
+        "1024000",
+        "-d",
+        "0",
+        "-g",
+        "0",
+        "-n",
+        "5120000",
+        "-"
+      ],
+      "receiver": {
+        "index": 0,
+        "name": "Generic RTL2832U OEM",
+        "usb": {
+          "manufacturer": "Nooelec",
+          "product": "SMArt XTR v5",
+          "serial": "00000001",
+          "read_error": null
+        },
+        "identity": {
+          "quality": "unique_serial",
+          "selection_field": "usb_serial",
+          "selection_value": "00000001",
+          "warning": null
+        },
+        "gainCapabilities": {
+          "tuner": "E4000",
+          "supportedGainsDb": [
+            -1.0,
+            1.5,
+            4.0,
+            6.5,
+            9.0,
+            11.5,
+            14.0,
+            16.5,
+            19.0,
+            21.5,
+            24.0,
+            29.0,
+            34.0,
+            42.0
+          ],
+          "readError": null
+        }
+      },
+      "source_file_imported_at_ms": 1794235971718,
+      "source_file_is_post_cutoff": true,
+      "saturation_fraction": 0.0,
+      "rms_magnitude": 63.50714050342587,
+      "dc_offset_magnitude": 0.6153938338482203,
+      "spectral_centroid_offset_hz": -46327.82600434064,
+      "spectral_spread_hz": 22443.0051763785,
+      "occupied_bandwidth_hz": 870000.0,
+      "spectral_flatness": 0.006193339272052177,
+      "energy_coefficient_variation": 0.035513171624601374
+    },
+    {
+      "session_id": "iq-1794236037899-1053394",
+      "capture_id": "iq-1d2273bdf14fe6d3",
+      "source_digest": "bdaab0c6bbcc6fc6228bfa4b3d59b85654e23ff310b0127aa888a642cd7ccf58",
+      "created_at_ms": 1794236037899,
+      "condition": "automatic",
+      "gain": {
+        "mode": "automatic"
+      },
+      "configured_frequency_hz": 97700000,
+      "sample_rate_hz": 1024000,
+      "outcome": "ended",
+      "command_args": [
+        "-f",
+        "97700000",
+        "-s",
+        "1024000",
+        "-d",
+        "0",
+        "-g",
+        "0",
+        "-n",
+        "5120000",
+        "-"
+      ],
+      "receiver": {
+        "index": 0,
+        "name": "Generic RTL2832U OEM",
+        "usb": {
+          "manufacturer": "Nooelec",
+          "product": "SMArt XTR v5",
+          "serial": "00000001",
+          "read_error": null
+        },
+        "identity": {
+          "quality": "unique_serial",
+          "selection_field": "usb_serial",
+          "selection_value": "00000001",
+          "warning": null
+        },
+        "gainCapabilities": {
+          "tuner": "E4000",
+          "supportedGainsDb": [
+            -1.0,
+            1.5,
+            4.0,
+            6.5,
+            9.0,
+            11.5,
+            14.0,
+            16.5,
+            19.0,
+            21.5,
+            24.0,
+            29.0,
+            34.0,
+            42.0
+          ],
+          "readError": null
+        }
+      },
+      "source_file_imported_at_ms": 1794232041785,
+      "source_file_is_post_cutoff": false,
+      "saturation_fraction": 0.0,
+      "rms_magnitude": 63.5065181570955,
+      "dc_offset_magnitude": 0.6153037269228014,
+      "spectral_centroid_offset_hz": -47470.059742508,
+      "spectral_spread_hz": 25513.401728089022,
+      "occupied_bandwidth_hz": 502000.0,
+      "spectral_flatness": 0.008551390600472612,
+      "energy_coefficient_variation": 0.0026124499757256055
+    },
+    {
+      "session_id": "iq-1794236046314-1053394",
+      "capture_id": "iq-3d650a9ee3351d03",
+      "source_digest": "f705c4e1b50496b865320e58f7e5aa0c6bbd631265b573ee601cded7eecf1b7b",
+      "created_at_ms": 1794236046314,
+      "condition": "automatic",
+      "gain": {
+        "mode": "automatic"
+      },
+      "configured_frequency_hz": 97700000,
+      "sample_rate_hz": 1024000,
+      "outcome": "ended",
+      "command_args": [
+        "-f",
+        "97700000",
+        "-s",
+        "1024000",
+        "-d",
+        "0",
+        "-g",
+        "0",
+        "-n",
+        "5120000",
+        "-"
+      ],
+      "receiver": {
+        "index": 0,
+        "name": "Generic RTL2832U OEM",
+        "usb": {
+          "manufacturer": "Nooelec",
+          "product": "SMArt XTR v5",
+          "serial": "00000001",
+          "read_error": null
+        },
+        "identity": {
+          "quality": "unique_serial",
+          "selection_field": "usb_serial",
+          "selection_value": "00000001",
+          "warning": null
+        },
+        "gainCapabilities": {
+          "tuner": "E4000",
+          "supportedGainsDb": [
+            -1.0,
+            1.5,
+            4.0,
+            6.5,
+            9.0,
+            11.5,
+            14.0,
+            16.5,
+            19.0,
+            21.5,
+            24.0,
+            29.0,
+            34.0,
+            42.0
+          ],
+          "readError": null
+        }
+      },
+      "source_file_imported_at_ms": 1794235971718,
+      "source_file_is_post_cutoff": true,
+      "saturation_fraction": 0.0,
+      "rms_magnitude": 63.50714050342587,
+      "dc_offset_magnitude": 0.6153938338482203,
+      "spectral_centroid_offset_hz": -46327.82600434064,
+      "spectral_spread_hz": 22443.0051763785,
+      "occupied_bandwidth_hz": 870000.0,
+      "spectral_flatness": 0.006193339272052177,
+      "energy_coefficient_variation": 0.035513171624601374
+    }
+  ],
+  "condition_summary": {
+    "manual_-1.0_db": {
+      "session_count": 3,
+      "unique_source_count": 2,
+      "source_digests": [
+        "bdaab0c6bbcc6fc6228bfa4b3d59b85654e23ff310b0127aa888a642cd7ccf58",
+        "f705c4e1b50496b865320e58f7e5aa0c6bbd631265b573ee601cded7eecf1b7b"
+      ],
+      "independent_condition_summary_available": false,
+      "saturation_fraction_values": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rms_values": [
+        63.50714050342587,
+        63.5065181570955,
+        63.50714050342587
+      ]
+    },
+    "automatic": {
+      "session_count": 3,
+      "unique_source_count": 2,
+      "source_digests": [
+        "bdaab0c6bbcc6fc6228bfa4b3d59b85654e23ff310b0127aa888a642cd7ccf58",
+        "f705c4e1b50496b865320e58f7e5aa0c6bbd631265b573ee601cded7eecf1b7b"
+      ],
+      "independent_condition_summary_available": false,
+      "saturation_fraction_values": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rms_values": [
+        63.50714050342587,
+        63.5065181570955,
+        63.50714050342587
+      ]
+    },
+    "manual_14.0_db": {
+      "session_count": 3,
+      "unique_source_count": 2,
+      "source_digests": [
+        "bdaab0c6bbcc6fc6228bfa4b3d59b85654e23ff310b0127aa888a642cd7ccf58",
+        "f705c4e1b50496b865320e58f7e5aa0c6bbd631265b573ee601cded7eecf1b7b"
+      ],
+      "independent_condition_summary_available": false,
+      "saturation_fraction_values": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rms_values": [
+        63.5065181570955,
+        63.50714050342587,
+        63.5065181570955
+      ]
+    }
+  },
+  "analysis": {
+    "figure_paths": {
+      "quality_by_requested_condition": "figures/quality_by_requested_condition.png",
+      "features_by_requested_condition": "figures/features_by_requested_condition.png",
+      "unique_source_distance_matrix": "figures/unique_source_distance_matrix.png"
+    },
+    "feature_means": {
+      "spectral_centroid_offset_hz": -46898.94287342432,
+      "spectral_spread_hz": 23978.203452233764,
+      "occupied_bandwidth_hz": 686000.0,
+      "spectral_flatness": 0.007372364936262394,
+      "energy_coefficient_variation": 0.01906281080016349
+    },
+    "feature_scales": {
+      "spectral_centroid_offset_hz": 571.1168690836785,
+      "spectral_spread_hz": 1535.1982758552604,
+      "occupied_bandwidth_hz": 184000.0,
+      "spectral_flatness": 0.0011790256642102174,
+      "energy_coefficient_variation": 0.016450360824437883
+    },
+    "distance_matrix": [
+      [
+        0.0,
+        4.47213595499958
+      ],
+      [
+        4.47213595499958,
+        0.0
+      ]
+    ],
+    "distance_scaling": "column-wise z-score over unique source files; constant columns use scale 1",
+    "pca": {
+      "status": "not_run",
+      "reason": "only two unique source vectors; no meaningful exploratory projection"
+    },
+    "clustering": {
+      "status": "not_run",
+      "reason": "only two unique source vectors; three-per-condition independent design is absent"
+    }
+  },
+  "limitations": [
+    "Nine sessions do not resolve to nine unique source digests.",
+    "Both source digests are reused across all requested gain conditions.",
+    "PCA and clustering were not run because only two unique source vectors exist."
+  ]
+}
