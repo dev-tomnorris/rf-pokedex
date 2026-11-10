@@ -2,7 +2,7 @@ use crate::receiver_discovery::{
     IdentityQuality, LibRtlSdrEnumerator, ReceiverDescriptor, ReceiverScan, discover_receivers,
 };
 use crate::receiver_ownership::{ReceiverLease, ReceiverOwnership};
-use crate::spectrum_lab::{CaptureQuality, ImportRequest, LabCapture, import, quality_report};
+use crate::spectrum_lab::{CaptureQuality, ImportRequest, LabCapture, import_live_capture, quality_report};
 use crate::storage::JournalStore;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -672,7 +672,7 @@ fn run_capture(
     if natural_complete {
         match fs::read(&staging).map_err(|e| e.to_string()).and_then(|bytes| {
                 quality = Some(quality_report(&bytes, "cu8")?);
-                import(
+                import_live_capture(
                     &storage,
                     ImportRequest {
                         metadata_json: None,
@@ -685,6 +685,7 @@ fn run_capture(
                         title: Some("Native rtl_sdr I/Q capture".into()),
                         source_kind: Some("imported_real_user_declared".into()),
                     },
+                    &run_id,
                 ).and_then(|mut imported| {
                     let gain = match &plan.gain {
                         CaptureGain::Automatic => "automatic (-g 0)".to_owned(),

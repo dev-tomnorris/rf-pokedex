@@ -233,6 +233,26 @@ pub fn list_captures(store: &JournalStore) -> Result<Vec<LabCapture>, String> {
 }
 
 pub fn import(store: &JournalStore, request: ImportRequest) -> Result<LabCapture, String> {
+    import_with_identity(store, request, None)
+}
+
+/// Persist a live acquisition as its own source, even when its bytes match a prior run.
+pub fn import_live_capture(
+    store: &JournalStore,
+    request: ImportRequest,
+    run_id: &str,
+) -> Result<LabCapture, String> {
+    if run_id.trim().is_empty() {
+        return Err("Live capture run ID must not be empty.".into());
+    }
+    import_with_identity(store, request, Some(run_id))
+}
+
+fn import_with_identity(
+    store: &JournalStore,
+    request: ImportRequest,
+    live_run_id: Option<&str>,
+) -> Result<LabCapture, String> {
     if request.data_bytes.is_empty() {
         return Err("The recording is empty.".into());
     }
@@ -281,20 +301,25 @@ pub fn import(store: &JournalStore, request: ImportRequest) -> Result<LabCapture
     }
     let interpretation_key = hex_hash(
         format!(
-            "{source_kind}\0{hash}\0{datatype}\0{rate:.17}\0{}",
-            center.map_or_else(|| "unknown".into(), |value| format!("{value:.17}"))
+            "{source_kind}\0{hash}\0{datatype}\0{rate:.17}\0{}\0{}",
+            center.map_or_else(|| "unknown".into(), |value| format!("{value:.17}")),
+            live_run_id.unwrap_or("content-deduplicated")
         )
         .as_bytes(),
     );
     let id = format!("iq-{}", &interpretation_key[..16]);
-    if let Some(existing) = store.get_lab_capture(&id)? {
-        return Ok(existing);
+    if live_run_id.is_none() {
+        if let Some(existing) = store.get_lab_capture(&id)? {
+            return Ok(existing);
+        }
     }
     let title = request
         .title
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| request.data_name.clone());
-    let source_name = if request.metadata_json.is_some() {
+    let source_name = if let Some(run_id) = live_run_id {
+        format!("rtl_sdr live capture {run_id}")
+    } else if request.metadata_json.is_some() {
         format!("{} + {}", request.metadata_name, request.data_name)
     } else {
         request.data_name
@@ -1177,6 +1202,40 @@ mod tests {
         };
         assert!(import(&store, oversized).unwrap_err().contains("128 MiB"));
         drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn live_import_keeps_identical_consecutive_runs_distinct() {
+        let path = std::env::temp_dir().join(format!(
+            "rf-pokedex-live-lineage-{}.sqlite",
+            std::process::id()
+        ));
+        let store = JournalStore::open_for_test(path.clone()).unwrap();
+        let request = |name: &str| ImportRequest {
+            metadata_json: None,
+            metadata_name: String::new(),
+            data_bytes: vec![128, 129, 127, 130],
+            data_name: name.into(),
+            raw_format: Some("cu8".into()),
+            sample_rate_hz: Some(1_024_000.0),
+            center_frequency_hz: Some(97_700_000.0),
+            title: Some("Native rtl_sdr I/Q capture".into()),
+            source_kind: Some("imported_real_user_declared".into()),
+        };
+
+        let first = import_live_capture(&store, request("first.cu8"), "iq-run-first").unwrap();
+        let second = import_live_capture(&store, request("second.cu8"), "iq-run-second").unwrap();
+
+        assert_ne!(first.capture_id, second.capture_id);
+        assert_eq!(first.data_sha256, second.data_sha256);
+        assert_eq!(first.source_name, "rtl_sdr live capture iq-run-first");
+        assert_eq!(second.source_name, "rtl_sdr live capture iq-run-second");
+        assert_eq!(store.list_lab_captures().unwrap().len(), 2);
+        assert!(store.lab_capture_path(&first.capture_id).unwrap().is_file());
+        assert!(store.lab_capture_path(&second.capture_id).unwrap().is_file());
+
+        let _ = std::fs::remove_dir_all(path.with_file_name("lab-captures"));
         let _ = std::fs::remove_file(path);
     }
 
